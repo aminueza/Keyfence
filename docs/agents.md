@@ -70,11 +70,13 @@ one of three groups. Anything else is allowed without looking at the input.
 | group | tool names (`hooks.py` constant) | fields read from `tool_input` | refused when |
 |---|---|---|---|
 | file tools | `read`, `edit`, `write`, `multiedit`, `notebookedit` (`FILE_TOOLS`) | the first non-empty of `file_path`, `notebook_path`, `path` (`PATH_KEYS`, in that order) | the path is a secret file |
-| search tools | `grep` (`GREP_TOOLS`) | `path` and `glob`, both checked | either names a secret file or pattern |
+| search tools | `grep` (`GREP_TOOLS`) | `path` and `glob`, both checked | either names a secret file or pattern, read as a word of a shell command is read |
 | shell tools | `bash`, `powershell` (`SHELL_TOOLS`) | `command` | any word of the command that looks like a path is a secret file, or the command prints secrets |
 
-"Secret file" is `is_sensitive()`: the name patterns in `SENSITIVE_NAMES`
-and the directory patterns in `SENSITIVE_PATHS`, minus `SAFE_NAMES`
+"Secret file" is `is_sensitive()`: the name patterns in `SENSITIVE_NAMES`,
+the directory patterns in `SENSITIVE_PATHS` and the directories that those
+patterns protect as a whole (`SENSITIVE_DIRS`: `.ssh` and `.gnupg`, so
+`~/.ssh` is refused like `~/.ssh/config`), minus `SAFE_NAMES`
 (`.env.example`, `.env.sample`, `.env.template`, `.env.dist`, `*.pub`,
 `mitmproxy-ca-cert.pem`). The reason differs by group. The `.env`
 templates are safe because they hold no values: they are the shape of a

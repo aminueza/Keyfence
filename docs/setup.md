@@ -264,34 +264,50 @@ Claude Code:
 It adds a `PreToolUse` hook for Read, Edit, Write, MultiEdit, NotebookEdit,
 Grep, Bash and PowerShell that refuses `.env` files, private keys, `.netrc`,
 `.npmrc`, `.pypirc`, `.git-credentials`, `credentials*`, `secrets.*`, `*.tfvars`,
-service account files, anything under `.ssh`, `.aws/credentials`,
-`.docker/config.json` and `.kube/config`. `.env.example`, the other
+service account files, anything under `.ssh` or `.gnupg`,
+`.aws/credentials`, `.docker/config.json` and `.kube/config`. The `.ssh`
+and `.gnupg` directories are refused as a whole too, with or without a
+trailing slash, because `grep -r . ~/.ssh` or `tar czf - ~/.ssh` reads
+every file in them. That also refuses `ls ~/.ssh` and `mkdir -p ~/.ssh`;
+run those yourself. `.env.example`, the other
 `.env` templates and `*.pub` are allowed: they hold no values and a
 public key is meant to be distributed. So is
 `mitmproxy-ca-cert.pem`, the certificate you point your tools at above,
 and the exception is the name, not the `*.pem` rule: `mitmproxy-ca.pem`,
 the private key next to it, is still refused. Bash commands that mention
-such a path are refused too, and so are commands that print secrets:
-`env`, `printenv`, `export`, `set`, `declare` and `typeset` with any option
-or none (`declare -f` and `declare -F` print only functions and are
-allowed), `printenv NAME` when the name looks like a
+such a path are refused too. The `path` and the `glob` of a Grep call are
+read like a word of a Bash command: the hook also checks the name without
+its `*` and `?`, each part of a comma list and what a bracket class
+expands to, so `.env*`, `.env?`, `{.env,.env.local}` and `.en[v]` are
+refused like `.env`. Commands that print secrets are refused as well:
+`env` and `printenv`, alone or followed only by options, and `env`
+followed only by options and `NAME=value` settings (`env -0`,
+`env -u HOME`, `env FOO=1` and `printenv --null` are refused; `env -u HOME
+make` runs a command and `printenv -0 HOME` names one variable, so both
+are allowed), `export` and `export -p`, `set` with no argument, `declare`
+and `typeset` with any option or none (`declare -f` and `declare -F` print
+only functions and are allowed), `printenv NAME` when the name looks like a
 secret, `echo` or `printf` of a `$VARIABLE` whose name looks like a secret, a
 here-string of one (`cat <<< "$API_KEY"`),
-`/proc/*/environ`, and the read commands of `aws secretsmanager`, `aws ssm`
-with decryption, `aws configure get` of a key, `aws configure
+`/proc/<pid>/environ` for any process (`self`, a number, `$$`, `$PPID`,
+`thread-self` or `*`), and the read commands of `aws secretsmanager`,
+`aws ssm` with decryption, `aws configure get` of a key, `aws configure
 export-credentials`, `aws sts get-session-token`, `get-federation-token`
 and `assume-role*`, `aws ecr get-login-password`, `op read`, `op item get`
 with `--reveal`, `--fields` or JSON output, `vault`, `doppler`, `kubectl`
 secrets with `-o yaml|json|jsonpath|go-template|custom-columns`, `kubectl
 config view --raw`, `gcloud secrets`, `gcloud auth print-*-token`, `az
 keyvault`, `az account get-access-token`, `gh auth token`, `gh auth status
---show-token`, `heroku config`, `infisical`, `bw get` and `bw list items`.
+--show-token` and its short form `-t`, `heroku config`, `infisical`, `bw
+get` and `bw list items`.
 The command is recognised at the start of a line, after `;`, `&&`, `||`,
 `|`, `(`, `{`, a backtick, `then`, `do` or `else`, and behind `sudo`,
 `command`, `eval`, `exec`, `xargs`, `nohup`, `time`, `nice`, `bash -c` and the
 like, a `VAR=value` assignment, or an absolute path to the binary, so
 `sudo env`, `nice env`, `LC_ALL=C env` and `/usr/bin/env` are refused like
-`env`. The command name may be quoted, so `"env"` is refused too.
+`env`. The command name may be quoted, so `"env"` is refused too. The
+hook reads up to 32 options and settings after `env` or `printenv`; a
+longer run is refused without reading on.
 Listing names without values, such as `kubectl get secrets`, `gh secret
 list` or `doppler secrets --only-names`, is allowed. The refusal message
 tells the model to ask you instead or to use `keyfence import`.
