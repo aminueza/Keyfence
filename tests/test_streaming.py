@@ -73,6 +73,58 @@ def chat_choice_chunk(index: int, content: str) -> str:
     return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
 
+def tool_chunk(calls, finish_reason=None):
+    choice = {"index": 0, "delta": {"tool_calls": calls}, "finish_reason": finish_reason}
+    return f"data: {json.dumps({'choices': [choice]})}\n\n"
+
+
+def tool_call(index, text):
+    return {"index": index, "function": {"arguments": text}}
+
+
+def tool_arguments(output):
+    events = [json.loads(block[5:]) for block in output.decode().split("\n\n") if block.startswith("data:")]
+    return [call["function"]["arguments"] for event in events
+            for call in event["choices"][0]["delta"].get("tool_calls", [])]
+
+
+def test_interleaved_tool_calls_keep_fragments_separate():
+    r = SSERestorer(MAPPING)
+    chunks = [tool_chunk([tool_call(0, 'a<')]), tool_chunk([tool_call(1, 'b')]),
+              tool_chunk([tool_call(0, 'x')])]
+    out = b''.join(r.feed(chunk.encode()) for chunk in chunks) + r.feed(b'')
+    assert tool_arguments(out) == ['a', 'b', '<x']
+
+
+def test_tool_call_placeholder_follows_index_when_position_changes():
+    r = SSERestorer(MAPPING)
+    chunks = [tool_chunk([tool_call(0, 'other'), tool_call(1, '<<SEC')]),
+              tool_chunk([tool_call(1, 'RET_1>>')])]
+    out = b''.join(r.feed(chunk.encode()) for chunk in chunks) + r.feed(b'')
+    assert tool_arguments(out) == ['other', '', KEY]
+
+
+def test_placeholder_fragments_in_different_tool_calls_are_not_combined():
+    r = SSERestorer(MAPPING)
+    chunks = [tool_chunk([tool_call(0, '<<SEC')]), tool_chunk([tool_call(1, 'RET_1>>')]),
+              tool_chunk([tool_call(0, 'x')])]
+    out = b''.join(r.feed(chunk.encode()) for chunk in chunks) + r.feed(b'')
+    assert tool_arguments(out) == ['', 'RET_1>>', '<<SECx']
+
+
+def test_duplicate_tool_indexes_do_not_share_a_hold():
+    r = SSERestorer(MAPPING)
+    out = r.feed(tool_chunk([tool_call(0, 'a<'), tool_call(0, 'b')], 'tool_calls').encode())
+    assert tool_arguments(out) == ['a<', 'b']
+
+
+def test_missing_tool_index_and_finish_release():
+    r = SSERestorer(MAPPING)
+    assert r.feed(tool_chunk([{"function": {"arguments": 'a<'}}]).encode()) == b''
+    out = r.feed(tool_chunk([], 'tool_calls').encode())
+    assert tool_arguments(out) == ['a<']
+
+
 def chat_choices(output: bytes) -> list[tuple[int, str]]:
     found = []
     for block in output.decode().split("\n\n"):

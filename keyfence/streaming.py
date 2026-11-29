@@ -95,6 +95,18 @@ def _choice_index(obj, path: JsonPath):
     return index if isinstance(index, int) else path[1]
 
 
+def _hold_path(obj, path: JsonPath) -> JsonPath:
+    if len(path) < 6 or path[0] != "choices" or path[2:4] != ("delta", "tool_calls"):
+        return path
+    choice = obj["choices"][path[1]]
+    calls = choice["delta"]["tool_calls"]
+    call = calls[path[4]]
+    index = call.get("index") if isinstance(call, dict) else None
+    if type(index) is int and sum(isinstance(c, dict) and c.get("index") == index for c in calls) == 1:
+        return path[:4] + (("tool_index", index),) + path[5:]
+    return path[:4] + (("tool_position", path[4]),) + path[5:]
+
+
 class Event:
     def __init__(self, raw: str):
         self.raw = raw
@@ -139,7 +151,7 @@ class SSERestorer:
         self.decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
         self.pending = ""
         self.queue: list[Event] = []
-        self.held: dict[tuple, tuple[Event, str]] = {}
+        self.held: dict[tuple, tuple[Event, str, JsonPath]] = {}
 
     def feed(self, chunk: bytes) -> bytes:
         final = chunk == b""
@@ -207,11 +219,11 @@ class SSERestorer:
         family = event_type.removesuffix(".delta").removesuffix(".done") if typed else None
 
         def fn(path: JsonPath, s: str) -> str:
-            held_key = (path, _choice_index(obj, path) if index is None else index, family)
+            held_key = (_hold_path(obj, path), _choice_index(obj, path) if index is None else index, family)
             previous = self.held.pop(held_key, None)
             if previous is not None:
-                prev_event, partial = previous
-                prev_event.set(path, prev_event.get(path)[:-len(partial)])
+                prev_event, partial, prev_path = previous
+                prev_event.set(prev_path, prev_event.get(prev_path)[:-len(partial)])
                 s = partial + s
             json_key = path[-1] if path else None
             if json_key in NESTED_JSON_FIELDS:
@@ -223,7 +235,7 @@ class SSERestorer:
             s = restore(s, self.mapping, escape)
             suffix = None if complete or "logprobs" in path else partial_suffix(s, self.tokens, self.max_len)
             if suffix:
-                self.held[held_key] = (event, suffix)
+                self.held[held_key] = (event, suffix, path)
             return s
 
         new_obj = _map_strings(event.obj, fn)
