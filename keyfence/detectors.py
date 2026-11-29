@@ -402,7 +402,9 @@ def _scan_vault(text: str, vault, spans: list[tuple[int, int, str | None]] = ())
                 for length in split_lengths:
                     end = start + length
                     if end <= len(text) and (end == len(text) or text[end] in " .,:=!?&" or _TOKEN_SPLIT.match(text, end)):
-                        candidates.add(text[start:end])
+                        candidate = text[start:end]
+                        if vault.contains(candidate):
+                            candidates.add(candidate)
 
     for cand in candidates:
         if vault.contains(cand):
