@@ -99,12 +99,18 @@ def _hold_path(obj, path: JsonPath) -> JsonPath:
     if len(path) < 6 or path[0] != "choices" or path[2:4] != ("delta", "tool_calls"):
         return path
     choice = obj["choices"][path[1]]
+    choices = obj["choices"]
+    choice_index = choice.get("index") if isinstance(choice, dict) else None
+    if type(choice_index) is int and sum(isinstance(c, dict) and c.get("index") == choice_index for c in choices) == 1:
+        choice_path = ("choice_index", choice_index)
+    else:
+        choice_path = ("choice_position", path[1])
     calls = choice["delta"]["tool_calls"]
     call = calls[path[4]]
     index = call.get("index") if isinstance(call, dict) else None
     if type(index) is int and sum(isinstance(c, dict) and c.get("index") == index for c in calls) == 1:
-        return path[:4] + (("tool_index", index),) + path[5:]
-    return path[:4] + (("tool_position", path[4]),) + path[5:]
+        return path[:1] + (choice_path,) + path[2:4] + (("tool_index", index),) + path[5:]
+    return path[:1] + (choice_path,) + path[2:4] + (("tool_position", path[4]),) + path[5:]
 
 
 class Event:

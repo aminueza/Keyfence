@@ -104,6 +104,19 @@ def test_tool_call_placeholder_follows_index_when_position_changes():
     assert tool_arguments(out) == ['other', '', KEY]
 
 
+def test_tool_call_placeholder_follows_choice_when_choice_position_changes():
+    r = SSERestorer(MAPPING)
+    first = {"choices": [
+        {"index": 0, "delta": {"tool_calls": [tool_call(0, "other")]}},
+        {"index": 1, "delta": {"tool_calls": [tool_call(0, "<<SEC")]}},
+    ]}
+    second = {"choices": [{"index": 1, "delta": {"tool_calls": [tool_call(0, "RET_1>>")]}}]}
+    out = b''.join(r.feed(f"data: {json.dumps(event)}\n\n".encode()) for event in (first, second)) + r.feed(b'')
+    events = [json.loads(block[5:]) for block in out.decode().split("\n\n") if block.startswith("data:")]
+    assert events[0]["choices"][1]["delta"]["tool_calls"][0]["function"]["arguments"] == ""
+    assert events[1]["choices"][0]["delta"]["tool_calls"][0]["function"]["arguments"] == KEY
+
+
 def test_placeholder_fragments_in_different_tool_calls_are_not_combined():
     r = SSERestorer(MAPPING)
     chunks = [tool_chunk([tool_call(0, '<<SEC')]), tool_chunk([tool_call(1, 'RET_1>>')]),
