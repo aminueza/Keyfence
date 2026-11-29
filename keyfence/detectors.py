@@ -392,6 +392,18 @@ def _scan_vault(text: str, vault, spans: list[tuple[int, int, str | None]] = ())
     for start, end, _key in spans:
         offer(text[start:end])
 
+    split_lengths = vault.split_lengths
+    if split_lengths:
+        for match in re.finditer(r"[^\s\"'`,;{}()\[\]<>\\\x00-\x1f\ud800-\udfff\ufffd]+|[\"'`,;{}()\[\]<>\\]", text):
+            starts = [match.start()]
+            if match.group().startswith("-p"):
+                starts.append(match.start() + 2)
+            for start in starts:
+                for length in split_lengths:
+                    end = start + length
+                    if end <= len(text) and (end == len(text) or text[end] in " .,:=!?&" or _TOKEN_SPLIT.match(text, end)):
+                        candidates.add(text[start:end])
+
     for cand in candidates:
         if vault.contains(cand):
             kind = "canary" if vault.canary_label(cand) is not None else "vault"

@@ -513,6 +513,18 @@ def test_vault_detects_registered_secret(vault):
     assert any(f.kind == "vault" for f in findings)
 
 
+@pytest.mark.parametrize("secret", ["correct horse battery", "Pa;ss,w0rd(x)9", 'abc"defghijkl', "abc'defghijkl", r"abc\defghijkl", ";leading secret", "trailing secret;"])
+@pytest.mark.parametrize("template", ["my password is {} ok", "mysql -p{} db", "user,{},host"])
+def test_registered_secret_with_internal_delimiters_in_context(vault, secret, template):
+    vault.add(secret)
+    body = json.dumps({"content": template.format(secret)})
+    findings = scan(body, vault=Vault(path=vault.path), config=ScanConfig(patterns_enabled=False, entropy_enabled=False, gitleaks=False))
+    assert [(f.kind, f.value) for f in findings] == [("vault", secret)]
+    finding = findings[0]
+    rewritten = body[:finding.start] + "[REDACTED]" + body[finding.end:]
+    assert json.loads(rewritten)["content"] == template.format("[REDACTED]")
+
+
 def test_vault_detects_secret_after_equals(vault):
     vault.add("tokenSemFormatoNenhum12345")
     findings = scan("DB_TOKEN=tokenSemFormatoNenhum12345", vault=vault)

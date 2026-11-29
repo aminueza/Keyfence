@@ -28,6 +28,7 @@ MAX_MIN_LENGTH = 256
 LOCK_TIMEOUT = 30.0
 LOCK_POLL = 0.1
 _DIGEST = re.compile(r"^[0-9a-f]{64}$")
+_SPLIT_CHAR = re.compile(r"""[\s"'`,;{}()\[\]<>\\\x00-\x1f\ud800-\udfff\ufffd]""")
 
 
 def value_digest(salt: bytes, value: str) -> str:
@@ -63,6 +64,7 @@ class Vault:
         self._salt: bytes = salt or b""
         self._hashes: set[str] = set()
         self._canaries: dict[str, str] = {}
+        self._split_lengths: set[int] = set()
         self.min_length: int = MIN_SECRET_LENGTH
         self._load()
 
@@ -76,10 +78,13 @@ class Vault:
             salt = bytes.fromhex(data["salt"])
             hashes = data["hashes"]
             canaries = data.get("canaries", {})
+            split_lengths = data.get("split_lengths", [])
             min_length = data.get("min_length", MIN_SECRET_LENGTH)
             if (len(salt) < 16 or not isinstance(hashes, list)
                     or not all(isinstance(h, str) and _DIGEST.match(h) for h in hashes)
                     or not isinstance(canaries, dict)
+                    or not isinstance(split_lengths, list)
+                    or not all(type(n) is int and n >= MIN_SECRET_LENGTH for n in split_lengths)
                     or not all(isinstance(k, str) and _DIGEST.match(k) and isinstance(v, str)
                                for k, v in canaries.items())
                     or isinstance(min_length, bool) or not isinstance(min_length, int)
@@ -93,6 +98,7 @@ class Vault:
         self._salt = salt
         self._hashes = set(hashes)
         self._canaries = dict(canaries)
+        self._split_lengths = set(split_lengths)
         self.min_length = min_length
 
     def _save(self) -> None:
@@ -101,6 +107,7 @@ class Vault:
             "salt": self._salt.hex(),
             "hashes": sorted(self._hashes),
             "canaries": dict(sorted(self._canaries.items())),
+            "split_lengths": sorted(self._split_lengths),
             "min_length": self.min_length,
         }, indent=2)
         fd, tmp = tempfile.mkstemp(prefix=self.path.name + ".", suffix=".tmp", dir=self.path.parent)
@@ -180,6 +187,8 @@ class Vault:
             for value in cleaned:
                 if len(value) >= self.min_length:
                     self._hashes.add(self._digest(value))
+                    if _SPLIT_CHAR.search(value):
+                        self._split_lengths.add(len(value))
             return len(self._hashes) - before
 
         return self._update(mutate)
@@ -191,6 +200,8 @@ class Vault:
 
         def mutate() -> int:
             self._canaries[self._digest(value)] = label
+            if _SPLIT_CHAR.search(value):
+                self._split_lengths.add(len(value))
             return 1
 
         self._update(mutate)
@@ -203,6 +214,11 @@ class Vault:
             raise ValueError("cannot merge vaults with different salts")
         self._hashes |= other._hashes
         self._canaries.update(other._canaries)
+        self._split_lengths.update(other._split_lengths)
+
+    @property
+    def split_lengths(self) -> frozenset[int]:
+        return frozenset(self._split_lengths)
 
     def contains(self, value: str) -> bool:
         if self.is_empty():

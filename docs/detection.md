@@ -8,11 +8,15 @@ every text WebSocket frame the client sends to one.
 Every token in the request is hashed with HMAC-SHA256 and a per-vault salt,
 then compared with the hashes you registered through `keyfence import`,
 `keyfence add-secret` or the `keyfence exec` environment snapshot. This
-catches any exact value, whatever its format: database passwords, internal
-tokens, anything.
+matches registered values that appear as tokens or in supported surrounding
+text, including many values containing spaces or punctuation. It is not a
+guarantee that every embedded occurrence will be found.
 
-The vault file (`~/.keyfence/vault.json`) holds only the salt and the
-hashes. Values shorter than 8 characters are refused because they would
+The vault file (`~/.keyfence/vault.json`) holds the salt, hashes, and a set
+of lengths for registered values containing token separators. Lengths are not
+associated with individual hashes, but reveal the lengths of those values.
+Existing vaults have no recorded lengths until the values are registered again.
+Values shorter than 8 characters are refused because they would
 match ordinary words.
 
 `keyfence import` keeps a value when its name looks like a secret or when
