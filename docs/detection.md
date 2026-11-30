@@ -8,16 +8,47 @@ every text WebSocket frame the client sends to one.
 Every token in the request is hashed with HMAC-SHA256 and a per-vault salt,
 then compared with the hashes you registered through `keyfence import`,
 `keyfence add-secret` or the `keyfence exec` environment snapshot. This
-matches registered values that appear as tokens or in supported surrounding
-text, including many values containing spaces or punctuation. It is not a
-guarantee that every embedded occurrence will be found.
+catches any exact value, whatever its format: database passwords, internal
+tokens, anything.
 
-The vault file (`~/.keyfence/vault.json`) holds the salt, hashes, and a set
-of lengths for registered values containing token separators. Lengths are not
-associated with individual hashes, but reveal the lengths of those values.
-Existing vaults have no recorded lengths until the values are registered again.
-Values shorter than 8 characters are refused because they would
-match ordinary words.
+A token ends at a separator: whitespace, a quote, a backtick, a backslash,
+a control character or one of `,;{}()[]<>`. A registered value that holds a
+separator, such as a passphrase with spaces or a generated password with
+`;` or a quote in it, is never one token. For such a value the vault also
+records its shape: the length of the value in UTF-8 bytes, the length of
+the run of characters it starts with and the length of the run it ends
+with. A run is a stretch of separators or a stretch of other characters.
+The scan hashes a stretch of the text only when the stretch has a recorded
+shape and stands between two edges. An edge is the start or the end of the
+text, a separator, or one of `/:#@$+~*%=?&|`. A `-p` right after an edge,
+and any of `.:=!?&` between an edge and the value, do not hide the value.
+So the value is found in a sentence and at the end of one, after `-p` or
+`NAME=`, between two commas and in a URL, and not inside a longer word.
+The match is exact: the same words in another order or with other
+separators are not the value. The finding covers the whole value, so a
+JSON body is still valid after a value with a quote or a backslash is cut
+out of it.
+
+The shape is what keeps this cheap. Without it, every stretch of the right
+length between two edges would cost one hash, about 18,000 for each
+registered length in 1 MB of prose and code. With it, 20 such values add
+about 3% to the scan of that body and 200 add about 11%. A body made only
+of tokens of one to three characters costs more, because many stretches
+then have the shape of a value that starts and ends with a short run: 200
+values add about a third there.
+
+A vault file written by an older version has no shapes. A value in it that
+holds a separator is found only where it was found before, as a whole
+quoted string or a whole JSON string, until you register it again with
+`keyfence import` or `keyfence add-secret`. `keyfence exec` builds its
+environment snapshot on every run, so it needs nothing.
+
+The vault file (`~/.keyfence/vault.json`) holds the salt, the hashes and
+these shapes, never a value. The shapes are one list that is not linked to
+the hashes. They show a reader of the file three lengths of each value
+that holds a separator, and nothing about a value that holds none. Values
+shorter than 8 characters are refused because they would match ordinary
+words.
 
 `keyfence import` keeps a value when its name looks like a secret or when
 the value has high entropy, so a hostname or an id can end up in the vault

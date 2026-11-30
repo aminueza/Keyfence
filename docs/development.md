@@ -79,6 +79,7 @@ Decide in code instead:
 | `keyfence/pi.py` | pi extension: source template and install/remove |
 | `keyfence/export.py` | audit log export as JSONL and OTLP/HTTP log records |
 | `keyfence/vault.py` | salted hash store |
+| `keyfence/shapes.py` | the separator set, the shape of a value that holds separators, and the search for stretches of text with a recorded shape |
 | `keyfence/ignore.py` | `ignore_keys` and `ignore_values` matching, hashed with the vault salt |
 | `keyfence/config.py` | YAML config |
 | `keyfence/entry.py` | console script entry; serves `hook` without loading the rest |
