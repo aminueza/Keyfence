@@ -402,6 +402,7 @@ class _Sentinel:
     def __init__(self, proc: subprocess.Popen):
         self.proc = proc
         self.fd = proc.stdout.fileno()
+        self.reported = bytearray()
 
     @classmethod
     def start(cls) -> _Sentinel | None:
@@ -427,13 +428,14 @@ class _Sentinel:
             return b""
 
     def saw(self, signum: int) -> bool:
-        seen = b""
         deadline = time.monotonic() + GROUP_SIGNAL_WINDOW
-        while bytes([signum]) not in seen:
+        mark = bytes([signum])
+        while mark not in self.reported:
             chunk = self.read(max(deadline - time.monotonic(), 0))
             if not chunk:
                 return False
-            seen += chunk
+            self.reported += chunk
+        del self.reported[self.reported.index(mark)]
         return True
 
     def stop(self) -> None:
@@ -489,7 +491,10 @@ class _TerminationWatch:
             try:
                 self.child = child
                 for signum in self.late:
-                    self.deliver(signum, child)
+                    with contextlib.suppress(OSError):
+                        child.send_signal(signum)
+                    if self.sentinel is not None:
+                        self.sentinel.saw(signum)
                 self.late.clear()
                 return child.wait()
             except BaseException:

@@ -1791,3 +1791,38 @@ def test_exec_passes_a_signal_sent_to_keyfence_alone_to_the_command_once(tmp_pat
     marker = _exec_with_trap(tmp_path, lambda process: os.kill(process.pid, signal_number),
                              128 + signal_number)
     assert marker == str(int(signal_number))
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX signals")
+def test_sentinel_keeps_the_reports_it_has_not_been_asked_about_yet():
+    sentinel = runner._Sentinel.start()
+    assert sentinel is not None
+    try:
+        os.kill(sentinel.proc.pid, signal.SIGHUP)
+        os.kill(sentinel.proc.pid, signal.SIGTERM)
+        time.sleep(0.2)
+        assert sentinel.saw(signal.SIGTERM)
+        assert sentinel.saw(signal.SIGHUP)
+        assert not sentinel.saw(signal.SIGHUP)
+    finally:
+        sentinel.stop()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX signals")
+def test_run_passes_on_a_signal_that_arrived_while_the_command_was_being_started(
+        home, monkeypatch, tmp_path):
+    ca, proxy, command, marker, ready = _wire_real_command(monkeypatch, tmp_path)
+    command[1:] = ["-c", "import time; time.sleep(30)"]
+    real_popen = runner.subprocess.Popen
+
+    def popen(cmd, *args, **kwargs):
+        if list(cmd) == command:
+            os.kill(os.getpid(), signal.SIGTERM)
+        return real_popen(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(runner.subprocess, "Popen", popen)
+    monkeypatch.setattr(runner._Sentinel, "saw", lambda self, signum: True)
+    begun = time.monotonic()
+    assert runner.run(command, 8899, ca_cert=ca, timeout=1) == 128 + signal.SIGTERM
+    assert time.monotonic() - begun < 10
+    _assert_cleaned_up(proxy)
