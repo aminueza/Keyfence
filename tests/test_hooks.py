@@ -919,6 +919,8 @@ def test_list_reports_nothing_installed_for_a_foreign_hook_only(tmp_path, monkey
 ])
 def test_only_an_entry_this_program_wrote_counts_as_its_own(command, ours):
     assert hooks._is_our_hook({"type": "command", "command": command}) is ours
+    if ours:
+        assert hooks._names_our_hook({"type": "command", "command": command})
 
 
 @pytest.mark.parametrize("command, ours", [
@@ -930,6 +932,18 @@ def test_only_an_entry_this_program_wrote_counts_as_its_own(command, ours):
 def test_an_args_entry_is_the_exec_form_this_program_writes(command, ours):
     hook = {"type": "command", "command": command, "args": ["hook", "claude-code"]}
     assert hooks._is_our_hook(hook) is ours
+    if ours:
+        assert hooks._names_our_hook(hook)
+
+
+@pytest.mark.parametrize("hook", [
+    {"type": "command", "command": "C:\\Tools\\KEYFENCE.EXE", "args": ["hook", "claude-code"]},
+    {"type": "command", "command": "C:\\Tools\\KEYFENCE.BAT", "args": ["hook", "claude-code"]},
+    {"type": "command", "command": "C:\\Tools\\KeyFence.exe hook claude-code"},
+    {"type": "command", "command": "/opt/KeyFence-Wrapper", "args": ["hook", "claude-code"]},
+])
+def test_doctor_and_list_know_a_keyfence_hook_whatever_the_case_of_its_name(hook):
+    assert hooks._names_our_hook(hook)
 
 
 @pytest.mark.parametrize("command, named", [

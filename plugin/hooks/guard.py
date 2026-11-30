@@ -189,12 +189,12 @@ def _names_our_hook(hook: dict) -> bool:
     command = str(hook.get("command", ""))
     args = hook.get("args")
     if isinstance(args, list) and [str(a) for a in args] == HOOK_ARGS:
-        if not command or "keyfence" in PurePosixPath(command.replace("\\", "/")).name:
+        if not command or "keyfence" in PurePosixPath(command.replace("\\", "/")).name.lower():
             return True
     if command == HOOK_COMMAND:
         return True
     head, _, tail = command.rpartition(" hook claude-code")
-    return bool(head) and not tail.strip() and "keyfence" in PurePosixPath(head.replace("\\", "/")).name
+    return bool(head) and not tail.strip() and "keyfence" in PurePosixPath(head.replace("\\", "/")).name.lower()
 
 
 def _sync_command(entries: list, fields: dict) -> bool:
