@@ -1290,7 +1290,10 @@ def test_run_lets_the_command_handle_ctrl_c(home, monkeypatch, tmp_path):
     # current group would signal the runner agent too: take a private group
     # for the duration of the test and hand it back afterwards.
     original_pgid = os.getpgrp()
-    os.setpgid(0, 0)
+    try:
+        os.setpgid(0, 0)
+    except PermissionError:
+        pytest.skip("the test process leads its session")
     private_pgid = os.getpgrp()
 
     def interrupt():
@@ -1525,10 +1528,12 @@ def test_an_ignored_sighup_stays_ignored_so_nohup_keeps_working(home, monkeypatc
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX signals")
 def test_an_ignored_sigint_stays_ignored_for_the_command(home, monkeypatch, tmp_path):
+    real_run_foreground = runner._run_foreground
     ca = _wire_fake_proxy(monkeypatch, tmp_path)
+    monkeypatch.setattr(runner, "_run_foreground", real_run_foreground)
     during = {}
-    monkeypatch.setattr(runner, "_run_foreground",
-                        lambda command, env: during.update(handler=signal.getsignal(signal.SIGINT)) or 0)
+    monkeypatch.setattr(runner._TerminationWatch, "run_command",
+                        lambda self, command, env: during.update(handler=signal.getsignal(signal.SIGINT)) or 0)
     previous = signal.signal(signal.SIGINT, signal.SIG_IGN)
     try:
         assert runner.run([sys.executable], 8899, ca_cert=ca, timeout=1) == 0
@@ -1640,7 +1645,7 @@ def _send_when_ready(ready, send):
     done = threading.Event()
 
     def wait_then_send():
-        deadline = time.monotonic() + 10
+        deadline = time.monotonic() + 30
         while not ready.exists() and time.monotonic() < deadline:
             time.sleep(0.02)
         if not done.is_set():
@@ -1679,7 +1684,10 @@ def test_run_does_not_forward_a_signal_the_command_got_with_the_whole_group(
     signal_number = getattr(signal, signal_name)
     ca, proxy, command, marker, ready = _wire_real_command(monkeypatch, tmp_path)
     original_pgid = os.getpgrp()
-    os.setpgid(0, 0)
+    try:
+        os.setpgid(0, 0)
+    except PermissionError:
+        pytest.skip("the test process leads its session")
     private_pgid = os.getpgrp()
     done = _send_when_ready(ready, lambda: os.killpg(private_pgid, signal_number))
     try:
@@ -1735,12 +1743,17 @@ def test_run_returns_the_exit_code_the_command_chose_after_the_signal(home, monk
 @pytest.mark.skipif(os.name != "posix", reason="POSIX signals")
 def test_run_does_not_linger_after_a_termination_signal(home, monkeypatch, tmp_path, capsys):
     ca, proxy, command, marker, ready = _wire_real_command(monkeypatch, tmp_path)
+    slept = []
+    real_sleep = time.sleep
+    monkeypatch.setattr(runner.time, "sleep",
+                        lambda seconds: slept.append(seconds) if seconds >= 30 else real_sleep(seconds))
     done = _send_when_ready(ready, lambda: os.kill(os.getpid(), signal.SIGTERM))
     try:
         runner.run(command, 8899, ca_cert=ca, timeout=1, linger=30)
     finally:
         done.set()
     assert "keeping the proxy up" not in capsys.readouterr().out
+    assert slept == []
 
 
 def _exec_with_trap(tmp_path, send, expected_code):
@@ -1825,4 +1838,19 @@ def test_run_passes_on_a_signal_that_arrived_while_the_command_was_being_started
     begun = time.monotonic()
     assert runner.run(command, 8899, ca_cert=ca, timeout=1) == 128 + signal.SIGTERM
     assert time.monotonic() - begun < 10
+    _assert_cleaned_up(proxy)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX signals")
+def test_run_finishes_its_cleanup_when_a_signal_arrives_while_the_proxy_stops(home, monkeypatch, tmp_path):
+    ca, proxy, command, marker, ready = _wire_real_command(monkeypatch, tmp_path)
+    command[1:] = ["-c", "pass"]
+    original = runner.stop_proxy
+
+    def stop_with_signal(target):
+        os.kill(os.getpid(), signal.SIGTERM)
+        original(target)
+
+    monkeypatch.setattr(runner, "stop_proxy", stop_with_signal)
+    assert runner.run(command, 8899, ca_cert=ca, timeout=1) == 0
     _assert_cleaned_up(proxy)

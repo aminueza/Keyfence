@@ -362,23 +362,6 @@ def build_env_vault(environ: Mapping[str, str], everything: bool = False,
     return env_vault
 
 
-def _run_foreground(command: Sequence[str], env: Mapping[str, str]) -> int:
-    def defer(_signum, _frame):
-        pass
-
-    previous = None
-    try:
-        if signal.getsignal(signal.SIGINT) != signal.SIG_IGN:
-            previous = signal.signal(signal.SIGINT, defer)
-    except (ValueError, OSError):
-        previous = None
-    try:
-        return subprocess.call(command, env=env)
-    finally:
-        if previous is not None:
-            signal.signal(signal.SIGINT, previous)
-
-
 class _Termination(SystemExit):
     pass
 
@@ -414,7 +397,12 @@ class _Sentinel:
         except Exception:
             return None
         sentinel = cls(proc)
-        if sentinel.read(SENTINEL_START_TIMEOUT) != b"\0":
+        try:
+            ready = sentinel.read(SENTINEL_START_TIMEOUT) == b"\0"
+        except BaseException:
+            sentinel.stop()
+            raise
+        if not ready:
             sentinel.stop()
             return None
         return sentinel
@@ -457,6 +445,7 @@ class _TerminationWatch:
         self.child: subprocess.Popen | None = None
         self.sentinel: _Sentinel | None = None
         self.spawning = False
+        self.cleaning = False
 
     def check(self) -> None:
         if self.received:
@@ -466,6 +455,8 @@ class _TerminationWatch:
         first = not self.received
         if first:
             self.received.append(128 + signum)
+        if self.cleaning:
+            return
         if self.spawning:
             self.late.append(signum)
         elif self.child is None:
@@ -482,25 +473,26 @@ class _TerminationWatch:
 
     def run_command(self, command: Sequence[str], env: Mapping[str, str]) -> int:
         self.sentinel = _Sentinel.start()
+        child = None
         try:
             self.spawning = True
             try:
                 child = subprocess.Popen(command, env=env)
+                self.child = child
             finally:
                 self.spawning = False
-            try:
-                self.child = child
-                for signum in self.late:
-                    with contextlib.suppress(OSError):
-                        child.send_signal(signum)
-                    if self.sentinel is not None:
-                        self.sentinel.saw(signum)
-                self.late.clear()
-                return child.wait()
-            except BaseException:
+            for signum in self.late:
+                with contextlib.suppress(OSError):
+                    child.send_signal(signum)
+                if self.sentinel is not None:
+                    self.sentinel.saw(signum)
+            self.late.clear()
+            return child.wait()
+        except BaseException:
+            if child is not None:
                 child.kill()
                 child.wait()
-                raise
+            raise
         finally:
             self.child = None
             if self.sentinel is not None:
@@ -633,6 +625,7 @@ def run(command: Sequence[str], port: int | None = None, everything: bool = Fals
                         pass
                 return code
             finally:
+                termination.cleaning = True
                 if proxy is not None:
                     stop_proxy(proxy)
                 proxy_log.close()
