@@ -1373,6 +1373,72 @@ def test_run_stops_the_proxy_when_sigterm_or_sighup_stops_it(
     assert not env_dir.exists() or list(env_dir.iterdir()) == []
 
 
+class SignalFromAFinalizer:
+    def __init__(self, signal_number):
+        self.signal_number = signal_number
+
+    def __del__(self):
+        os.kill(os.getpid(), self.signal_number)
+        for _ in range(10000):
+            pass
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX signals")
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnraisableExceptionWarning")
+@pytest.mark.parametrize(("signal_name", "expected"), [("SIGTERM", 143), ("SIGHUP", 129)])
+def test_run_stops_when_the_termination_signal_is_lost_inside_a_finalizer(
+        home, monkeypatch, tmp_path, signal_name, expected):
+    signal_number = getattr(signal, signal_name)
+    ca = tmp_path / "ca.pem"
+    ca.write_text(CA_PEM)
+    proxy = FakeProxy()
+    started = []
+
+    def start(*_args, **_kwargs):
+        SignalFromAFinalizer(signal_number)
+        return proxy
+
+    monkeypatch.setattr(runner, "start_proxy", start)
+    monkeypatch.setattr(runner.subprocess, "call", lambda command, env: started.append(command) or 0)
+    previous = signal.signal(signal_number, lambda signum, frame: None)
+    try:
+        assert runner.run([sys.executable], 8899, ca_cert=ca, timeout=1) == expected
+    finally:
+        signal.signal(signal_number, previous)
+    assert started == []
+    assert proxy.terminated
+
+
+def test_probe_closes_the_response_itself(monkeypatch):
+    closed = []
+
+    class Response:
+        status = 200
+
+        def read(self):
+            return b'{"keyfence": "x"}'
+
+        def close(self):
+            closed.append("response")
+
+    class Connection:
+        def __init__(self, host, port, timeout):
+            pass
+
+        def request(self, *args, **kwargs):
+            pass
+
+        def getresponse(self):
+            return Response()
+
+        def close(self):
+            closed.append("connection")
+
+    monkeypatch.setattr(runner.http.client, "HTTPConnection", Connection)
+    assert runner.probe(8899) == {"keyfence": "x"}
+    assert closed == ["response", "connection"]
+
+
 @pytest.mark.skipif(os.name != "posix", reason="POSIX signals")
 def test_run_restores_the_termination_handlers_it_installed(home, monkeypatch, tmp_path):
     ca = _wire_fake_proxy(monkeypatch, tmp_path)

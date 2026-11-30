@@ -30,6 +30,11 @@
 - A Gemini request that uses an explicit context cache (`cachedContent`) is
   left without the notice, because Gemini refuses a `systemInstruction` next to
   a cache (issue #296).
+- `keyfence exec` no longer loses a SIGTERM or SIGHUP that arrives while
+  Python runs a finalizer. The exception that the handler raised was
+  dropped there, so keyfence went on and ran the command with the proxy
+  up. It now checks for a received signal after the proxy start and
+  before the command, and the proxy probe closes its response itself.
 - A `logprobs` token that ends with what could be the start of a placeholder stays
   in its own chunk. keyfence held it and joined it to the next chunk's token, so
   the logprobs no longer matched the text; the text itself keeps its hold and a
