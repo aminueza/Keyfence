@@ -890,6 +890,10 @@ VAULT_DELIMITER_SECRET = "hunter" + "2" + "pass"
     "${S}",
     "https://h.example/hook/{S}",
     "/api?x=1&token={S}",
+    "pw={S}|grep x",
+    "echo {S}|base64",
+    "x|{S}",
+    "{S}|x",
     "[{S}]",
     "({S})",
     "mysql -u root --password={S} db",
@@ -906,6 +910,18 @@ def test_vault_catches_secret_across_url_paths_colons_flags_and_symbols(vault, t
     assert body[f.start:f.end] == VAULT_DELIMITER_SECRET
     rewritten = body[:f.start] + "[REDACTED:vault]" + body[f.end:]
     assert json.loads(rewritten)["messages"][0]["content"] == template.format(S="[REDACTED:vault]")
+
+
+VAULT_PIPE_SECRET = "Qx7" + "|" + "kP2q9abcQ" + "LmN2"
+
+
+@pytest.mark.parametrize("template", ["x/{S}", "https://h.example/{S}", "u:{S}@host", "a#{S}", "-p{S}", "{S}"])
+def test_vault_catches_a_secret_that_holds_a_pipe_next_to_another_separator(vault, template):
+    vault.add(VAULT_PIPE_SECRET)
+    cfg = ScanConfig(patterns_enabled=False, entropy_enabled=False, gitleaks=False)
+    body = json.dumps({"messages": [{"role": "user", "content": template.format(S=VAULT_PIPE_SECRET)}]})
+    findings = scan(body, vault=vault, config=cfg)
+    assert [(f.kind, f.value) for f in findings] == [("vault", VAULT_PIPE_SECRET)]
 
 
 def test_vault_delimiter_split_skips_pieces_shorter_than_min_length(vault, monkeypatch):

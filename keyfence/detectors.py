@@ -377,7 +377,7 @@ def _scan_vault(text: str, vault, spans: list[tuple[int, int, str | None]] = ())
         for candidate in (value, value.strip(" .,:=!?&")):
             if len(candidate) >= vault.min_length:
                 candidates.add(candidate)
-            for piece in _VAULT_PIECE_SPLIT.split(candidate):
+            for piece in {p for whole in _VAULT_PIECE_SPLIT.split(candidate) for p in (whole, *whole.split("|"))}:
                 for item in (piece, piece.strip(" .,:=!?&")):
                     if len(item) >= vault.min_length:
                         candidates.add(item)
