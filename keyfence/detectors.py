@@ -8,6 +8,7 @@ import re
 from dataclasses import dataclass, field
 
 from .rules import DEFAULT_DISABLED, Rule, compile_regex, present_keywords
+from .shapes import SEPARATORS, shaped_windows
 
 
 @dataclass
@@ -103,7 +104,7 @@ def _scan_rules(text: str, rules: list[Rule]) -> list[Finding]:
     return findings
 
 
-_TOKEN_SPLIT = re.compile(r"""[\s"'`,;{}()\[\]<>\\\x00-\x1f\ud800-\udfff\ufffd]+""")
+_TOKEN_SPLIT = re.compile(f"[{SEPARATORS}]+")
 
 
 def _split_tokens(text: str) -> list[str]:
@@ -392,19 +393,9 @@ def _scan_vault(text: str, vault, spans: list[tuple[int, int, str | None]] = ())
     for start, end, _key in spans:
         offer(text[start:end])
 
-    split_lengths = vault.split_lengths
-    if split_lengths:
-        for match in re.finditer(r"[^\s\"'`,;{}()\[\]<>\\\x00-\x1f\ud800-\udfff\ufffd]+|[\"'`,;{}()\[\]<>\\]", text):
-            starts = [match.start()]
-            if match.group().startswith("-p"):
-                starts.append(match.start() + 2)
-            for start in starts:
-                for length in split_lengths:
-                    end = start + length
-                    if end <= len(text) and (end == len(text) or text[end] in " .,:=!?&" or _TOKEN_SPLIT.match(text, end)):
-                        candidate = text[start:end]
-                        if vault.contains(candidate):
-                            candidates.add(candidate)
+    for window in shaped_windows(text, vault.shapes):
+        if len(window) >= vault.min_length and vault.contains(window):
+            candidates.add(window)
 
     for cand in candidates:
         if vault.contains(cand):
@@ -414,6 +405,7 @@ def _scan_vault(text: str, vault, spans: list[tuple[int, int, str | None]] = ())
                 if span not in seen_spans:
                     seen_spans.add(span)
                     findings.append(Finding(kind=kind, value=cand, start=span[0], end=span[1]))
+    findings.sort(key=lambda found: (found.start, -found.end))
     return findings
 
 

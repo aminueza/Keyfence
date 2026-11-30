@@ -1525,3 +1525,48 @@ def test_import_from_keeps_a_value_that_starts_with_a_slash(home, monkeypatch, c
     monkeypatch.setattr(cli.sources, "fetch", lambda source, path: [("AWS_SECRET_ACCESS_KEY", value)])
     assert cli.main(["import", "--from", "doppler"]) == 0
     assert Vault().contains(value)
+
+
+def test_import_registers_a_value_that_holds_a_space_so_that_scan_finds_it_in_a_sentence(home, tmp_path, capsys):
+    phrase = "correct" + " horse battery"
+    env = tmp_path / ".env"
+    env.write_text(f"APP_PASSPHRASE={phrase}\nGITHUB_TOKEN={KEY}\n")
+    assert cli.main(["import", str(env)]) == 0
+    assert "2 new secret(s)" in capsys.readouterr().out
+    assert Vault().shapes == [(7, 21, 7)]
+    assert cli.main(["scan", f"the phrase is {phrase} for now"]) == 2
+    assert "  - [vault] " + "*" * 21 + " (offset 14-35)\n" in capsys.readouterr().out
+
+
+def test_import_again_gives_a_vault_from_main_the_shape_it_lacks(home, tmp_path, capsys):
+    phrase = "correct" + " horse battery"
+    env = tmp_path / ".env"
+    env.write_text(f"APP_PASSPHRASE={phrase}\n")
+    assert cli.main(["import", str(env)]) == 0
+    data = json.loads((home / "vault.json").read_text())
+    del data["shapes"]
+    (home / "vault.json").write_text(json.dumps(data))
+    assert cli.main(["scan", f"the phrase is {phrase} for now"]) == 0
+    assert cli.main(["import", str(env)]) == 0
+    assert "0 new secret(s)" in capsys.readouterr().out
+    assert Vault().count() == 1 and Vault().shapes == [(7, 21, 7)]
+    assert cli.main(["scan", f"the phrase is {phrase} for now"]) == 2
+
+
+def test_import_from_a_secret_manager_registers_the_shape_of_a_value_that_holds_separators(home, monkeypatch, capsys):
+    value = "Server=db;Database=app;" + "Pwd=hunter2 secret;"
+    monkeypatch.setattr(cli.sources, "fetch", lambda source, path: [("DB_PASSWORD_STRING", value)])
+    assert cli.main(["import", "--from", "doppler"]) == 0
+    assert Vault().shapes == [(9, 42, -1)]
+    capsys.readouterr()
+    assert cli.main(["scan", f"dotnet run --conn {value} --verbose"]) == 2
+
+
+def test_add_secret_registers_a_value_that_holds_separators_so_that_scan_finds_it_after_a_flag(home, monkeypatch, capsys):
+    secret = "Pa" + ";ss,w0rd(x)9"
+    monkeypatch.setattr(cli.getpass, "getpass", lambda _prompt: secret)
+    assert cli.main(["add-secret"]) == 0
+    assert Vault().shapes == [(2, 14, 1)]
+    capsys.readouterr()
+    assert cli.main(["scan", f"mysql -u root -p{secret} db"]) == 2
+    assert "  - [vault] " + "*" * 14 + " (offset 16-30)\n" in capsys.readouterr().out
