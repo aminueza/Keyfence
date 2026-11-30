@@ -13,6 +13,8 @@ import time
 from collections.abc import Callable, Iterable
 from pathlib import Path
 
+from .shapes import Shape, is_shape, shape_of
+
 try:
     import fcntl
 except ImportError:
@@ -63,6 +65,7 @@ class Vault:
         self._salt: bytes = salt or b""
         self._hashes: set[str] = set()
         self._canaries: dict[str, str] = {}
+        self._shapes: set[Shape] = set()
         self.min_length: int = MIN_SECRET_LENGTH
         self._load()
 
@@ -76,10 +79,13 @@ class Vault:
             salt = bytes.fromhex(data["salt"])
             hashes = data["hashes"]
             canaries = data.get("canaries", {})
+            shapes = data.get("shapes", [])
             min_length = data.get("min_length", MIN_SECRET_LENGTH)
             if (len(salt) < 16 or not isinstance(hashes, list)
                     or not all(isinstance(h, str) and _DIGEST.match(h) for h in hashes)
                     or not isinstance(canaries, dict)
+                    or not isinstance(shapes, list)
+                    or not all(is_shape(shape) and shape[1] >= MIN_SECRET_LENGTH for shape in shapes)
                     or not all(isinstance(k, str) and _DIGEST.match(k) and isinstance(v, str)
                                for k, v in canaries.items())
                     or isinstance(min_length, bool) or not isinstance(min_length, int)
@@ -93,6 +99,7 @@ class Vault:
         self._salt = salt
         self._hashes = set(hashes)
         self._canaries = dict(canaries)
+        self._shapes = {Shape(*shape) for shape in shapes}
         self.min_length = min_length
 
     def _save(self) -> None:
@@ -101,6 +108,7 @@ class Vault:
             "salt": self._salt.hex(),
             "hashes": sorted(self._hashes),
             "canaries": dict(sorted(self._canaries.items())),
+            "shapes": sorted(self._shapes),
             "min_length": self.min_length,
         }, indent=2)
         fd, tmp = tempfile.mkstemp(prefix=self.path.name + ".", suffix=".tmp", dir=self.path.parent)
@@ -169,6 +177,11 @@ class Vault:
     def placeholder_digest(self, value: str) -> str:
         return hmac.new(self._salt, b"placeholder:" + value.encode("utf-8", errors="surrogateescape"), hashlib.sha256).hexdigest()
 
+    def _note_shape(self, value: str) -> None:
+        shape = shape_of(value)
+        if shape is not None:
+            self._shapes.add(shape)
+
     def add(self, value: str) -> bool:
         return self.add_many([value]) == 1
 
@@ -180,6 +193,7 @@ class Vault:
             for value in cleaned:
                 if len(value) >= self.min_length:
                     self._hashes.add(self._digest(value))
+                    self._note_shape(value)
             return len(self._hashes) - before
 
         return self._update(mutate)
@@ -191,6 +205,7 @@ class Vault:
 
         def mutate() -> int:
             self._canaries[self._digest(value)] = label
+            self._note_shape(value)
             return 1
 
         self._update(mutate)
@@ -203,6 +218,11 @@ class Vault:
             raise ValueError("cannot merge vaults with different salts")
         self._hashes |= other._hashes
         self._canaries.update(other._canaries)
+        self._shapes |= other._shapes
+
+    @property
+    def shapes(self) -> list[Shape]:
+        return sorted(self._shapes)
 
     def contains(self, value: str) -> bool:
         if self.is_empty():

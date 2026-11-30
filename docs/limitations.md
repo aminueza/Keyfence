@@ -9,6 +9,16 @@ real incidents. Out of scope:
 - **Obfuscation.** Secrets that are base64 encoded, split into pieces or
   encrypted are not detected. A program that hides secrets on purpose is
   outside the threat model.
+- **A registered value is matched exactly.** A passphrase typed with
+  other spaces, broken over two lines, or in another letter case is not the
+  registered value and is not found. A registered value that holds a
+  double quote can also match across the quotes of the JSON body itself,
+  for example a JSON document registered whole and sent as an object, not
+  as text. keyfence cannot cut that out and keep the body valid, so in
+  `redact` and `placeholder` mode it answers with its own 403 and sends
+  nothing. A value that holds a lone surrogate (a byte that is not UTF-8)
+  and a separator is found only as a whole quoted string or a whole JSON
+  string.
 - **Programs that ignore proxies.** Anything that does not honour
   `HTTPS_PROXY` or the system proxy bypasses keyfence unless you use
   `--local`, which needs mitmproxy's redirector approved in the operating

@@ -27,6 +27,14 @@
   Terraform references and reads of the environment or of settings are not
   flagged, and a value is ignored only when it starts with a call, not when
   it has a parenthesis anywhere (issue #233).
+- A Gemini request that uses an explicit context cache (`cachedContent`) is
+  left without the notice, because Gemini refuses a `systemInstruction` next to
+  a cache (issue #296).
+- `keyfence exec` no longer loses a SIGTERM or SIGHUP that arrives while
+  Python runs a finalizer. The exception that the handler raised was
+  dropped there, so keyfence went on and ran the command with the proxy
+  up. It now checks for a received signal after the proxy start and
+  before the command, and the proxy probe closes its response itself.
 - A `logprobs` token that ends with what could be the start of a placeholder stays
   in its own chunk. keyfence held it and joined it to the next chunk's token, so
   the logprobs no longer matched the text; the text itself keeps its hold and a
@@ -37,6 +45,19 @@
   hook, so `Get-Content .env` ran unchecked. Running `keyfence install-hooks
   claude-code` again updates the matcher of an existing install, and `keyfence
   doctor` warns while it is out of date (issue #225).
+- A registered secret that holds a space, a tab, a quote, a backslash or one
+  of `,;{}()[]<>` is found in running text, after `-p` or `NAME=`, between
+  two commas and in a URL, and is redacted whole, so a JSON body stays valid.
+  The vault check hashes tokens and such a value is never one token, so it was
+  found only as a whole quoted string or a whole JSON string. For such a value
+  the vault file now records three lengths, in one list that is not linked to
+  the hashes: the length of the value in bytes, and the lengths of the run of
+  separators or of other characters that it starts with and that it ends
+  with. The scan hashes a stretch of text only when it has such a shape and
+  stands between two token edges, so 20 of these values add about 3% to the
+  scan of a 1 MB body. A value that an older version registered gets its
+  record when it is registered again, for example by `keyfence import`
+  (issue #323).
 - In `placeholder` mode, a `response.function_call_arguments.delta` frame on
   a WebSocket, or line of a JSON-lines response, gets its value escaped for
   the arguments JSON it is part of, as in a stream, so a secret with `"`,
@@ -56,22 +77,16 @@
 - `doctor` names an exec-form hook by its arguments when its `command` is empty,
   so the message reads "calls hook claude-code" instead of "calls  hook
   claude-code" (issue #313).
-- The hook refuses five more ways to reach a secret. The `path` and the
-  `glob` of a Grep call are read like a word of a Bash command, so `.env*`,
-  `.env?`, `{.env,.env.local}` and `.en[v]` are refused like `.env`. The
-  `.ssh` and `.gnupg` directories are refused as a whole, with or without
-  a trailing slash, so `grep -r . ~/.ssh` and `tar czf - ~/.ssh` no longer
-  pass; `ls ~/.ssh` and `mkdir -p ~/.ssh` are refused too. `gh auth status
-  -t`, the short form of `--show-token`, is refused. `/proc/<pid>/environ`
-  is refused for any process, `/proc/$$/environ`,
-  `/proc/thread-self/environ` and `/proc/*/environ` included, not only for
-  `self` and a number. `env` followed only by options and `NAME=value`
-  settings, and `printenv` followed only by options, are refused, as in
-  `env -0`, `env -u HOME`, `env FOO=1` and `printenv -0`; `env -u HOME
-  make` and `printenv -0 HOME` stay allowed. The hook reads up to 32
-  options and settings there and refuses a longer run. A long run of
-  spaces after `env` no longer slows the hook: 100 KB of them took 33
-  seconds.
+- A held placeholder prefix stays inside the tool call it came from. When a
+  server streams parallel tool calls one per chunk, every call sat at position
+  0 of its own chunk and shared one hold, so the held text of one call moved
+  into the arguments of another, and a placeholder split across two fragments
+  of one call was not restored. A hold now follows the `index` of the list
+  entry it is in, such as a tool call or a choice, instead of the position of
+  that entry in its chunk, and falls back to the position when the `index` is
+  missing or repeats in the same list. While text is held for one call, the
+  output waits for the next fragment of that call or for the `finish_reason`
+  chunk of its choice (issue #322).
 - The Claude Code tool hook refuses a call when it crashes or passes its
   10 second timeout, instead of letting the call through: `install-hooks
   claude-code` and the plugin now give the `PreToolUse` entry
@@ -121,6 +136,20 @@
   `flow.request.set_text` could not encode it as UTF-8; it is now written back
   as the escape it arrived as, and the rest of the non-ASCII text stays
   readable (issue #237).
+- A Claude Code hook in the exec form (`command` plus the arguments `hook
+  claude-code`) counts as keyfence's only when its command is a `keyfence`
+  executable, or when it has no command at all. Another program's hook with
+  the same two arguments used to be taken over: `install-hooks claude-code`
+  rewrote its command to keyfence's path, `--remove` deleted it, and
+  `install-hooks --list` and `doctor` reported it as keyfence's hook. It is
+  now left alone, and the install adds keyfence's own entry beside it;
+  `--list` and `doctor` still report a hook with those arguments when its
+  file name holds `keyfence`. A `keyfence.bat`, `keyfence.cmd` or
+  `keyfence.com` launcher is a `keyfence` executable like `keyfence.exe`, in
+  the shell form too, where the install used to leave such an entry and add
+  a second one. An entry edited to call keyfence through a wrapper with
+  another file name no longer counts as keyfence's, so `--remove` leaves it
+  in place (issue #306).
 - `install-hooks` refuses an unresolved automatic `keyfence` command before
   writing settings or an extension. Missing-script errors now name the Python
   script folders searched; pi's explicit `--command` override still works.

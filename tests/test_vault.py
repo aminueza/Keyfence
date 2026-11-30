@@ -59,6 +59,74 @@ def test_persists_and_reloads(tmp_path):
     assert reloaded.contains("persisted-secret-value")
 
 
+SPACED_VALUE = "correct" + " horse battery"
+SPACED_CANARY = "canary" + " value 0123456789"
+
+
+def stored(path):
+    return json.loads(path.read_text())
+
+
+def as_main_wrote_it(path):
+    data = stored(path)
+    del data["shapes"]
+    path.write_text(json.dumps(data))
+
+
+def test_a_value_that_holds_a_separator_records_three_lengths_and_nothing_else(tmp_path):
+    path = tmp_path / "vault.json"
+    vault = Vault(path=path)
+    assert vault.add(SPACED_VALUE)
+    assert not vault.add(SPACED_VALUE)
+    assert vault.add_many(["plain-value" + "-2026", "Pa" + ";ss,w0rd(x)9", "other" + "s horse battery", "a b c"]) == 3
+    assert vault.add_canary(SPACED_CANARY, "/work/.env")
+    data = stored(path)
+    assert data["shapes"] == [[2, 14, 1], [6, 20, 7], [6, 23, 10], [7, 21, 7]]
+    assert sorted(data) == ["canaries", "hashes", "min_length", "salt", "shapes"]
+    assert len(data["hashes"]) == 4 and len(data["canaries"]) == 1
+    text = path.read_text()
+    assert all(word not in text for word in ("correct", "horse", "battery", "canary", "w0rd"))
+    assert Vault(path=path).shapes == [(2, 14, 1), (6, 20, 7), (6, 23, 10), (7, 21, 7)]
+
+
+def test_a_value_with_no_separator_records_no_shape(tmp_path):
+    path = tmp_path / "vault.json"
+    vault = Vault(path=path)
+    assert vault.add_many(["aB3xK9" + "qLmN2pQ7", "user:p4ss@" + "host/path?x=1"]) == 2
+    assert vault.add_canary("canary-value" + "-0123456789", "/work/.env")
+    assert vault.shapes == [] and stored(path)["shapes"] == []
+
+
+def test_merge_carries_the_shapes(tmp_path):
+    main = Vault(path=tmp_path / "main.json")
+    other = Vault(path=tmp_path / "other.json", salt=main.salt)
+    other.add(SPACED_VALUE)
+    other.add_canary(SPACED_CANARY, "/work/.env")
+    main.merge(other)
+    assert main.shapes == other.shapes == [(6, 23, 10), (7, 21, 7)]
+
+
+def test_a_vault_file_from_main_loads_and_gets_the_shape_when_the_value_is_registered_again(tmp_path):
+    path = tmp_path / "vault.json"
+    Vault(path=path).add(SPACED_VALUE)
+    as_main_wrote_it(path)
+    old = Vault(path=path)
+    assert old.shapes == [] and old.count() == 1 and old.contains(SPACED_VALUE)
+    assert not old.add(SPACED_VALUE)
+    assert Vault(path=path).shapes == [(7, 21, 7)] and Vault(path=path).count() == 1
+
+
+@pytest.mark.parametrize("shapes", [
+    '"7, 21, 7"', '{"7": 21}', "[7]", "[[7, 21]]", "[[7, 21, 7, 0]]", "[[7, 21, 21]]", "[[15, 21, 7]]",
+    "[[0, 21, 7]]", "[[7, 21, true]]", '[["7", 21, 7]]', "[[7, 21.5, 7]]", "[[7, 21, null]]", "[[2, 7, 2]]", "null",
+])
+def test_a_malformed_shape_list_is_refused(tmp_path, shapes):
+    path = tmp_path / "vault.json"
+    path.write_text('{"salt": "%s", "hashes": [], "shapes": %s}' % ("00" * 32, shapes))
+    with pytest.raises(VaultError):
+        Vault(path=path)
+
+
 def test_min_length_from_file_never_below_default(tmp_path):
     path = tmp_path / "vault.json"
     path.write_text(json.dumps({"salt": "00" * 32, "hashes": [], "min_length": 3}))
