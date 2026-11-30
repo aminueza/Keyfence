@@ -91,6 +91,37 @@ Decide in code instead:
   a bare `# noqa`, `# type: ignore` or `# pragma: no cover` is allowed.
 - Every change ships with tests.
 - Commit messages describe the problem and the fix in plain English.
+- A user-visible change adds a file in `changelog.d/` and does not edit
+  `CHANGELOG.md`. Two pull requests that add an entry to `CHANGELOG.md`
+  change the same lines and conflict, and two files do not.
+
+### Changelog entries
+
+The file in `changelog.d/` holds the entry as it will stand in
+`CHANGELOG.md`: a bullet that starts with `- `, with continuation lines
+indented by two spaces. A file can hold more than one bullet. The name is
+free and ends in `.md`. Start it with the number of the issue or of the
+pull request, for example `323-vault-values-with-separators.md`, so that
+two pull requests do not pick the same name.
+
+```markdown
+- One or two sentences that say what changed for the user and what
+  happened before (issue #323).
+```
+
+```bash
+python tools/changelog.py          # print the pending entries
+python tools/changelog.py check    # name each file that is not valid
+```
+
+The pending entries are the entries under `Unreleased` in `CHANGELOG.md`,
+then the entries of the files in file name order. `check` exits 1 when a
+file is not valid: the file is empty, its first line does not start with
+`- `, a later line is neither a new bullet nor indented by two spaces, a
+line is a heading, or the last line has no newline. A file whose name does
+not end in `.md` is not valid either, so no entry is left out without a
+message. A hidden file such as `.gitkeep` is ignored.
+`tests/test_changelog.py` runs the same check, so CI fails on such a file.
 
 ## CI
 
@@ -156,8 +187,13 @@ To release:
 
 1. Set `__version__` in `keyfence/__init__.py` to `X.Y.Z`, set `version`
    in `plugin/.claude-plugin/plugin.json` to the same `X.Y.Z` so the
-   Claude Code marketplace picks up the new `guard.py`, and rename the
-   `Unreleased` section of `CHANGELOG.md` to `X.Y.Z (date)`.
+   Claude Code marketplace picks up the new `guard.py`, and run
+   `python tools/changelog.py release X.Y.Z`. The command renames the
+   `Unreleased` section of `CHANGELOG.md` to `X.Y.Z (date)` with today's
+   date, adds the entries of `changelog.d/` at the end of that section in
+   file name order, and removes those files. `--date YYYY-MM-DD` gives
+   another date. Commit `CHANGELOG.md` and the removed files with the two
+   version changes.
 2. Open a pull request with that commit and merge it. `main` accepts no
    direct push, so every change reaches it through a pull request. The
    merge gets its own CI run on `main`, which is the run the release
@@ -192,4 +228,6 @@ Between releases `main` carries a `.dev0` version, so `keyfence doctor`
 tells a checkout of `main` apart from the build published on PyPI.
 `tests/test_version.py` checks that a release version has its changelog
 section, that a dev version has an `Unreleased` one, and that the plugin
-manifest carries the last released version.
+manifest carries the last released version. `tests/test_changelog.py`
+checks that a release version leaves no file in `changelog.d/`, so a
+release that renamed the section by hand fails CI before the tag.
