@@ -36,9 +36,22 @@ _GLOB = re.compile(r"[*?]+")
 _BRACKET_CLASS = re.compile(r"\[([^\]/]+)\]")
 _BRACKET_EXPANSION_LIMIT = 10000
 _BRACKET_TOTAL_LIMIT = 50000
+_LONG_OPTION = r"--[\w-]+(?:=\S*)?"
+_AWS_VAULT_WORDS = 16
+_PREFIX_WORD = (r"(?:sudo|xargs|nohup|time|nice|exec|env|timeout|doas|stdbuf|command|builtin|eval"
+                r"|(?:ba|da|k|z)?sh|aws-vault|[A-Za-z_]\w*=\S*)")
 _PREFIXES = (
     r"(?:(?:sudo|xargs|nohup|time|nice|exec)(?:\s+-\S+(?:\s+[^-\s]\S*)?)*\s+|(?:command(?:\s+-p)?|builtin|eval)\s+|"
-    r"(?:ba|da|k|z)?sh\s+(?:-\S+\s+)*-\w*c\s+[\"']?|[A-Za-z_]\w*=\S*\s+)*")
+    r"(?:ba|da|k|z)?sh\s+(?:-\S+\s+)*-\w*c\s+[\"']?|[A-Za-z_]\w*=\S*\s+"
+    rf"|env(?=(?P<kf_env>(?:\s+-[uC]\s+\S+|\s+--(?:unset|chdir)(?:[=\s]\S+)?|\s+--(?!split-string\b)[\w-]+(?:=\S*)?"
+    rf"|\s+-(?!S\b)\w+)*))(?P=kf_env)(?:\s+|\s+(?:-S|--split-string)\s+[\"'])"
+    rf"|timeout(?=(?P<kf_timeout>(?:\s+\d+(?:\.\d+)?[smhd]?|\s+-s\s+\S+|\s+--(?:signal|kill-after)(?:[=\s]\S+)?"
+    rf"|\s+{_LONG_OPTION}|\s+-\w+)*))(?P=kf_timeout)\s+"
+    rf"|doas(?=(?P<kf_doas>(?:\s+-[aCu]\s+\S+|\s+{_LONG_OPTION}|\s+-\w+)*))(?P=kf_doas)\s+"
+    rf"|stdbuf(?=(?P<kf_stdbuf>(?:\s+-[oie]\s+\S+|\s+--(?:input|output|error)(?:[=\s]\S+)?"
+    rf"|\s+{_LONG_OPTION}|\s+-\w+)*))(?P=kf_stdbuf)\s+"
+    rf"|aws-vault\s+exec\s+(?:(?!--[^\S\n])(?!{_PREFIX_WORD}(?![\w-]))\S+[^\S\n]+){{0,{_AWS_VAULT_WORDS}}}"
+    rf"(?:--[^\S\n]+)?)*")
 _START = r"(?:^|[;&|(`{]|\b(?:then|do|else)\b)\s*" + _PREFIXES + r"(?:(?:/[\w.-]+)+/)?"
 _DECLARE = r"(?:declare|typeset)(?P<opts>(?:\s+-[A-Za-z]+)*)"
 _FUNCTION_OPTION = re.compile(r"[fF]")
@@ -433,6 +446,8 @@ _OPTION_DUMPS = re.compile(
     + r"|printenv[\"']?" + _nothing_but(_PRINTENV_WORD) + r")", re.MULTILINE)
 _SEGMENT_END = re.compile(r"[;|\n]|(?<!>)&(?!>)")
 _GH_AUTH_STATUS = re.compile(_START + r"gh\s+auth\s+status\b", re.IGNORECASE)
+_OP_FORMAT_JSON = re.compile(r"(?<![\w])OP_FORMAT=(?:[\"'])?json(?:[\"'])?(?!\w)", re.IGNORECASE)
+_OP_ITEM_GET = re.compile(r"(?<!\w)op" + _O + r"\s+item\s+get\b", re.IGNORECASE)
 _SHORT_OPTION_WITH_T = re.compile(r"[\s\"']-[a-su-z]*t", re.IGNORECASE)
 
 
@@ -445,6 +460,10 @@ def _shows_the_gh_token(command: str) -> bool:
     return False
 
 
+def _op_item_get_as_json(command: str) -> bool:
+    return bool(_OP_FORMAT_JSON.search(command) and _OP_ITEM_GET.search(command))
+
+
 def refusal_for_command(command: str) -> str | None:
     dump = [m for m in _DUMP_COMMANDS.finditer(command)
             if not _FUNCTION_OPTION.search(m.group("opts") or "")]
@@ -453,6 +472,8 @@ def refusal_for_command(command: str) -> str | None:
         return "it prints environment variables that hold the secrets keyfence protects"
     if _shows_the_gh_token(command):
         return "`gh auth status -t` prints secret values"
+    if _op_item_get_as_json(command):
+        return "`OP_FORMAT=json op item get` prints secret values"
     m = _SECRET_COMMANDS.search(command)
     if m:
         return f"`{m.group('cmd')}` prints secret values"
