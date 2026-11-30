@@ -127,15 +127,27 @@ def test_placeholder_fragments_in_different_tool_calls_are_not_combined():
 
 def test_duplicate_tool_indexes_do_not_share_a_hold():
     r = SSERestorer(MAPPING)
-    out = r.feed(tool_chunk([tool_call(0, 'a<'), tool_call(0, 'b')], 'tool_calls').encode())
-    assert tool_arguments(out) == ['a<', 'b']
+    assert r.feed(tool_chunk([tool_call(0, 'a<'), tool_call(0, 'b')]).encode()) == b''
+    out = r.feed(tool_chunk([tool_call(1, 'c')], 'tool_calls').encode())
+    assert tool_arguments(out) == ['a<', 'b', 'c']
 
 
 def test_missing_tool_index_and_finish_release():
     r = SSERestorer(MAPPING)
     assert r.feed(tool_chunk([{"function": {"arguments": 'a<'}}]).encode()) == b''
+    assert r.feed(tool_chunk([tool_call(1, 'b')]).encode()) == b''
     out = r.feed(tool_chunk([], 'tool_calls').encode())
-    assert tool_arguments(out) == ['a<']
+    assert tool_arguments(out) == ['a<', 'b']
+
+
+def test_a_placeholder_split_across_interleaved_tool_calls_is_restored_as_valid_json_in_its_own_call():
+    value = 'pa"ss\\w'
+    r = SSERestorer({"<<SECRET_1>>": value})
+    chunks = [tool_chunk([tool_call(0, '{"k": "<<SEC')]), tool_chunk([tool_call(1, '{"b": 1}')]),
+              tool_chunk([tool_call(0, 'RET_1>>"}')])]
+    first, other, last = tool_arguments(b"".join(r.feed(chunk.encode()) for chunk in chunks) + r.feed(b""))
+    assert json.loads(first + last) == {"k": value}
+    assert json.loads(other) == {"b": 1}
 
 
 def chat_choices(output: bytes) -> list[tuple[int, str]]:
