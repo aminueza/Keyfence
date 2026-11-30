@@ -2,9 +2,10 @@
 
 ## Unreleased
 
-- A Gemini request that uses an explicit context cache (`cachedContent`) is
-  left without the notice, because Gemini refuses a `systemInstruction` next to
-  a cache (issue #296).
+- A line that ends with a keyword and a colon or an equals sign, such as
+  `if token:`, no longer gives the first word of the next line to the
+  `generic-assignment` rule as a secret: the rule now stops at the end of the
+  line (issue #293).
 - A held placeholder prefix stays inside the chat completion choice it came from.
   With `n > 1` and one choice per chunk, both choices sat at position 0 of their
   own chunk and shared one hold, so the held text moved into the other choice; a
@@ -26,6 +27,9 @@
   Terraform references and reads of the environment or of settings are not
   flagged, and a value is ignored only when it starts with a call, not when
   it has a parenthesis anywhere (issue #233).
+- A Gemini request that uses an explicit context cache (`cachedContent`) is
+  left without the notice, because Gemini refuses a `systemInstruction` next to
+  a cache (issue #296).
 - A `logprobs` token that ends with what could be the start of a placeholder stays
   in its own chunk. keyfence held it and joined it to the next chunk's token, so
   the logprobs no longer matched the text; the text itself keeps its hold and a
