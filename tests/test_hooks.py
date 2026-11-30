@@ -293,9 +293,10 @@ def test_expanded_length_keeps_a_word_at_the_path_limit():
 
 
 def test_unmatched_brackets_do_not_stall_the_guard():
-    command = "cat x.*[a-z]" + "[" * 40000
+    word = "x.[a-c]" + "[" * 40000
     start = time.perf_counter()
-    hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+    assert hooks._may_name_sensitive(word)
+    hooks.decide({"tool_name": "Bash", "tool_input": {"command": "cat " + word}})
     assert time.perf_counter() - start < 1
 
 

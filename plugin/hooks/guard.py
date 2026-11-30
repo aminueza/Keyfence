@@ -33,7 +33,6 @@ PATH_KEYS = ("file_path", "notebook_path", "path")
 _WORD_SEPARATORS = re.compile(r"""[\s;&|()`<>"'=,:]+""")
 _URL_WITH_SCHEME = re.compile(r"""(?<![A-Za-z0-9+.-])(?:https?|ftps?|wss?)://[^\s;&|()<>"']*""", re.IGNORECASE)
 _GLOB = re.compile(r"[*?]+")
-_BRACKET_CLASS = re.compile(r"\[([^\]/]+)\]")
 _BRACKET_EXPANSION_LIMIT = 10000
 _BRACKET_EXPANSION_CHAR_BUDGET = 1_000_000
 _BRACKET_TOTAL_LIMIT = 50000
@@ -350,17 +349,27 @@ def _positions(text: str) -> list[set[str]]:
     return positions
 
 
+def _spans_leave_a_bracket(word: str, spans: list[tuple[int, int, str]]) -> bool:
+    cursor = 0
+    for start, end, _body in spans:
+        if "[" in word[cursor:start]:
+            return True
+        cursor = end
+    return "[" in word[cursor:]
+
+
 def _may_name_sensitive(word: str) -> bool:
-    if _GLOB.search(word) or "[" in _BRACKET_CLASS.sub("", word) or any(
-            match.group(1)[0] in "!^" or "[" in match.group(1) for match in _BRACKET_CLASS.finditer(word)):
+    spans = _bracket_class_spans(word)
+    if _GLOB.search(word) or _spans_leave_a_bracket(word, spans) or any(
+            body[:1] in "!^" or "[" in body for _start, _end, body in spans):
         return True
     positions: list[set[str]] = [{"/"}]
     cursor = 0
     members_seen = 0
-    for match in _BRACKET_CLASS.finditer(word):
-        positions.extend(_positions(word[cursor:match.start()]))
+    for start, end, body in spans:
+        positions.extend(_positions(word[cursor:start]))
         chars: set[str] = set()
-        members = _bracket_class_chars(match.group(1))
+        members = _bracket_class_chars(body)
         members_seen += len(members)
         if members_seen > _BRACKET_EXPANSION_LIMIT:
             return True
@@ -372,7 +381,7 @@ def _may_name_sensitive(word: str) -> bool:
             if folded == "\\":
                 chars.add("/")
         positions.append(chars)
-        cursor = match.end()
+        cursor = end
     positions.extend(_positions(word[cursor:]))
     present = set().union(*positions)
     return any(_spells(positions, literal) for literal in _SENSITIVE_LITERALS if present.issuperset(literal))
@@ -396,18 +405,18 @@ def _spells(positions: list[set[str]], literal: str) -> bool:
 
 
 def _expand_bracket_classes(word: str) -> list[str]:
-    classes = list(_BRACKET_CLASS.finditer(word))
+    classes = _bracket_class_spans(word)
     if not classes:
         return []
     _bracket_expansion_size(word)
     expanded = []
-    for combination in itertools.product(*(_bracket_class_chars(match.group(1)) for match in classes)):
+    for combination in itertools.product(*(_bracket_class_chars(body) for _start, _end, body in classes)):
         result = []
         cursor = 0
-        for match, ch in zip(classes, combination):
-            result.append(word[cursor:match.start()])
+        for (start, end, _body), ch in zip(classes, combination):
+            result.append(word[cursor:start])
             result.append(ch)
-            cursor = match.end()
+            cursor = end
         result.append(word[cursor:])
         expanded.append("".join(result))
     return expanded
@@ -424,7 +433,7 @@ def paths_in_command(command: str) -> list[str]:
                 unglobbed = _GLOB.sub("", word)
                 if unglobbed and unglobbed != word:
                     found.append(unglobbed)
-                if _BRACKET_CLASS.search(word) and _may_name_sensitive(word):
+                if _bracket_class_spans(word) and _may_name_sensitive(word):
                     found.extend(_expand_bracket_classes(word))
     return found
 
@@ -441,7 +450,7 @@ def _refusal_for_too_many_bracket_classes(command: str) -> str | None:
     for word in _WORD_SEPARATORS.split(_mask_url_spans(command)):
         if not word or word.startswith("-") or not any(c in word for c in "/._"):
             continue
-        if _is_url_remainder(word) or not _BRACKET_CLASS.search(word):
+        if _is_url_remainder(word) or not _bracket_class_spans(word):
             continue
         try:
             paths = _bracket_expansion_size(word)
