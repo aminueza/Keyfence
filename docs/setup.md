@@ -276,10 +276,17 @@ public key is meant to be distributed. So is
 and the exception is the name, not the `*.pem` rule: `mitmproxy-ca.pem`,
 the private key next to it, is still refused. Bash commands that mention
 such a path are refused too. The `path` and the `glob` of a Grep call are
-read like a word of a Bash command: the hook also checks the name without
-its `*` and `?`, each part of a comma list and what a bracket class
-expands to, so `.env*`, `.env?`, `{.env,.env.local}` and `.en[v]` are
-refused like `.env`. Commands that print secrets are refused as well:
+read like a word of a Bash command, and as a glob of its own even when it
+holds no `/` or `.`: the hook also checks the name without its `*` and `?`,
+each part of a comma list, what a bracket class expands to, and the word as a
+glob, so `.env*`, `.env?`, `{.env,.env.local}` and `.en[v]` are refused like
+`.env`, and so are `.en?`, `.e?v`, `creden*.json`, `id_*`, `credential?`,
+`kubeconfi?`, `.en[!a]`, `.en[[:alpha:]]` and `.en[]v]`, which name the file
+without spelling its whole name out. A `*` counts when it stands for a short
+run inside one name, not for a whole extension: `*.json`, `*.yaml`,
+`package*.json` and `ls src/c*` are allowed, while `cat docs/secret?.yaml`,
+`cat *d_rsa` and `cat x/*ecrets.json` are refused. Commands that print
+secrets are refused as well:
 `env` and `printenv`, alone or followed only by options, and `env`
 followed only by options and `NAME=value` settings (`env -0`,
 `env -u HOME`, `env FOO=1` and `printenv --null` are refused; `env -u HOME

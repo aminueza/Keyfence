@@ -88,8 +88,150 @@ def test_paths_in_command_reports_the_word_and_the_name_without_the_glob():
     assert hooks.paths_in_command("cat .env") == [".env"]
 
 
-def test_a_glob_that_stands_in_for_a_character_of_the_name_is_not_recovered():
-    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": "cat ~/.aws/credential?"}}) is None
+def test_a_glob_that_stands_in_for_a_character_of_the_name_is_refused():
+    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": "cat ~/.aws/credential?"}})
+
+
+@pytest.mark.parametrize("command", [
+    "cat .en?",
+    "cat .e?v",
+    "cat .e*",
+    "cat creden*.json",
+    "cat creden?ials.json",
+    "cat id_*",
+    "cat id_rs?",
+    "cat .ssh/id_*",
+    "cat *.tfvars",
+    "cat secrets.*",
+    "cat service-account*.json",
+    "cat .en[!a]",
+    "cat .en[^a]",
+    "cat .en[[:alpha:]]",
+    "cat .en[u-\\w]",
+    "cat .en[]v]",
+    "cat ./[.]env",
+    "cat .[e]nv",
+    "cat .env.*",
+    "cat prod.en?",
+    "cat server.ke?",
+    "cat tls.pe?",
+    "cat prod.tfvar?",
+    "cat gcp-credential?.json",
+    "cat prod.en[!x]",
+    "cat secrets.yam?",
+    "cat id_ed2551?",
+    "cat service-account-x.jso?",
+    "cat x-credentials.jso?",
+    "cat pr*.en?",
+    "cat prod.en*",
+    "cat server.ke*",
+    "cat tls.pe*",
+    "cat prod.e*v",
+    "cat *.en?",
+    "cat *.pe?",
+    "cat *.ke?",
+    "cat *.tfvar?",
+    "cat *d_rsa",
+    "cat x/*ecrets.json",
+    "cat x/*redentials",
+    "cat x/*ubeconfig",
+    "cat ?d_rsa",
+    "cat docs/secret?.yaml",
+    "cat x/id[A-z]rs?",
+    "cat x/[A-z]netr?",
+    "cat CERT.PE[[:upper:]]",
+    "cat .en[\\]v]",
+    "cat .en[!\\]]",
+    "cat .git[a\\-c]credentials",
+    "cat .en[[.v.]]",
+    "cat .en[[=v=]]",
+    "cat .git[[.-.]]credentials",
+    "cat .en[[.a.]-z]",
+    "cat .en[a-[.z.]]",
+    "cat .en[[.ch.]]",
+    "cat .git[[.hyphen.]]credentials",
+])
+def test_a_glob_that_only_the_shell_can_resolve_is_refused(command):
+    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+
+
+@pytest.mark.parametrize("command", [
+    "grep '[^a-z]' f.txt",
+    "sed 's/[[:space:]]//' f.txt",
+    "cat notes[1].md",
+    "cat .env.example",
+    "ls *.md",
+    "ls /proc/*/",
+    "cat **/*.ts",
+    "ls src/**",
+    "grep -r '[:alpha:]' src/",
+    "cat file[0-9].log",
+    "cat a[bc]d.txt",
+    "cat [[:space:]].txt",
+    "cat .env[[:alpha:]]",
+    "cat .env[[:punct:]]",
+    "cat .env[0-9]x",
+    "cat *.json",
+    "find . -name '*.json'",
+    "grep -r x --include=*.json .",
+    "cat package*.json",
+    "cat npmrc?",
+    "cat kubeconfig?",
+    "ls src/c*",
+    "ls ~/.sshd*",
+    "cat notes*",
+    "cat **",
+    "cat *a*",
+    "cat *.yaml",
+    "cat *.pub",
+    "cat x/id[a-z]rs?",
+    "cat x/id_Ars?",
+])
+def test_a_glob_that_cannot_reach_a_secret_file_is_allowed(command):
+    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}}) is None
+
+
+def test_a_posix_class_survives_the_word_splitter():
+    assert hooks.globs_naming_sensitive("cat .en[[:alpha:]]") == [".en[[:alpha:]]"]
+    assert hooks.globs_naming_sensitive("cat .en[[:nope:]]") == []
+    assert hooks.globs_naming_sensitive("sed 's/[[:alpha:]]//' .env") == []
+
+
+@pytest.mark.parametrize("word, members", [
+    ("[a-c]", {"a", "b", "c"}),
+    ("[]v]", {"]", "v"}),
+    ("[u-\\w]", {"u", "v", "w"}),
+    ("[a\\-c]", {"a", "-", "c"}),
+    ("[\\]v]", {"]", "v"}),
+    ("[[.v.]]", {"v"}),
+    ("[[=v=]]", {"v"}),
+    ("[[.a.]-z]", set("abcdefghijklmnopqrstuvwxyz")),
+    ("[a-[.z.]]", set("abcdefghijklmnopqrstuvwxyz")),
+    ("[[:digit:]]", {str(digit) for digit in range(10)}),
+    ("[[:upper:]]", set("ABCDEFGHIJKLMNOPQRSTUVWXYZ")),
+])
+def test_class_members_reads_the_shell_forms_of_a_class(word, members):
+    assert hooks._class_members(word[1:-1]) == members
+
+
+def test_a_word_with_more_stars_than_the_matcher_walks_is_refused():
+    assert hooks.decide({"tool_name": "Bash",
+                         "tool_input": {"command": "cat x/" + "*" * 600 + ".y"}})
+
+
+def test_many_globs_are_decided_quickly():
+    for command in ("cat " + " ".join("[[:alpha:]]x" for _ in range(2000)),
+                    "cat " + " ".join("*a*" for _ in range(2000)),
+                    "cat " + " ".join("[a[[:alpha:]]b]" for _ in range(500)),
+                    "cat " + ".e" * 4000 + "?",
+                    "cat ./*?" * 20 + "#",
+                    "cat a" + "*" * 40 + "#",
+                    "cat " + "*?[a-z]" * 20 + "#",
+                    "cat " + "x" * 500 + "*" + "y" * 500 + "#",
+                    "cat " + "x/[]a-\U0010FFFF]" * 200):
+        started = time.perf_counter()
+        hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+        assert time.perf_counter() - started < 1.0, command[:40]
 
 
 def test_paths_in_command():
@@ -527,9 +669,15 @@ def test_decide_grep():
 @pytest.mark.parametrize("refused, allowed", [
     (".env*", "*.py"),
     (".env?", "*"),
+    (".en?", "*.json"),
+    (".en[!a]", "src/**"),
+    ("prod.en?", "**/*.md"),
     ("{.env,.env.local}", "**/*.ts"),
     (".en[v]", ".env.example"),
     ("**/id_rsa*", "src/**"),
+    ("credential?", "*.py"),
+    ("kubeconfi?", "*.{js,ts}"),
+    ("credentials*", "**/*.json"),
 ])
 def test_grep_reads_a_glob_and_a_path_as_bash_reads_a_word(tool, field, refused, allowed):
     reason = hooks.decide({"tool_name": tool, "tool_input": {"pattern": "API_KEY", field: refused}})

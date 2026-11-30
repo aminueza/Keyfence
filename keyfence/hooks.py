@@ -436,6 +436,192 @@ def _expand_bracket_classes(word: str) -> list[str]:
     return expanded
 
 
+_POSIX_CLASS = {
+    "alpha": "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ",
+    "digit": "0123456789",
+    "alnum": "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789",
+    "upper": "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+    "lower": "abcdefghijklmnopqrstuvwxyz",
+    "space": " \t\n\v\f\r",
+    "blank": " \t",
+    "xdigit": "0123456789abcdefABCDEF",
+    "punct": "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~",
+    "cntrl": "".join(chr(code) for code in range(32)) + "\x7f",
+    "graph": "".join(chr(code) for code in range(33, 127)),
+    "print": "".join(chr(code) for code in range(32, 127)),
+    "word": "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_",
+}
+
+_EVERY_CHAR = frozenset(chr(code) for code in range(32, 127))
+_CLASS_MEMBER_LIMIT = 4096
+_GLOB_STAR_LIMIT = 8
+_GLOB_STAR_TOTAL = 32
+_STAR = object()
+_CLASS_INNER_CLOSER = {"[:": ":]", "[.": ".]", "[=": "=]"}
+
+
+def _class_members(body: str) -> set[str] | None:
+    members: set[str] = set()
+
+    def one(at: int) -> tuple[str, int]:
+        if body[at] == "\\" and at + 1 < len(body):
+            return body[at + 1], 2
+        if body[at:at + 2] in ("[.", "[="):
+            closer = ".]" if body[at + 1] == "." else "=]"
+            end = body.find(closer, at + 2)
+            if end == -1:
+                return "", 1
+            if end - at != 3:
+                return "", end + 2 - at
+            return body[at + 2], end + 2 - at
+        return body[at], 1
+
+    index = 0
+    while index < len(body):
+        if body.startswith("[:", index):
+            end = body.find(":]", index)
+            name = body[index + 2:end] if end != -1 else ""
+            if name in _POSIX_CLASS:
+                members |= set(_POSIX_CLASS[name])
+                index = end + 2
+                continue
+        first, first_len = one(index)
+        if not first:
+            return None
+        after = index + first_len
+        if after + 1 < len(body) and body[after] == "-":
+            last, last_len = one(after + 1)
+            if not last:
+                return None
+            if ord(first) <= ord(last):
+                if ord(last) - ord(first) + len(members) > _CLASS_MEMBER_LIMIT:
+                    return None
+                members.update(chr(code) for code in range(ord(first), ord(last) + 1))
+                index = after + 1 + last_len
+                continue
+        members.add(first)
+        index = after
+        if len(members) > _CLASS_MEMBER_LIMIT:
+            return None
+    return members
+
+
+def _class_at(component: str, index: int) -> tuple[frozenset[str], int] | None:
+    start = index + 1
+    negated = component[start:start + 1] in ("!", "^")
+    start += 1 if negated else 0
+    end = start + 1 if component[start:start + 1] == "]" else start
+    while end < len(component) and component[end] != "]":
+        if component[end] == "\\":
+            end += 2
+            continue
+        close = -1
+        closer = _CLASS_INNER_CLOSER.get(component[end:end + 2])
+        if closer:
+            close = component.find(closer, end + 2)
+        end = close + 2 if close != -1 else end + 1
+    if end >= len(component):
+        return None
+    members = _class_members(component[start:end])
+    if members is None:
+        return frozenset(), end
+    if not members:
+        return None
+    return frozenset(_EVERY_CHAR - members if negated else members), end
+
+
+def _glob_atoms(component: str) -> list:
+    atoms: list = []
+    index = 0
+    while index < len(component):
+        ch = component[index]
+        if ch == "*":
+            atoms.append(_STAR)
+            index += 1
+            continue
+        if ch == "?":
+            atoms.append(frozenset())
+            index += 1
+            continue
+        if ch == "[":
+            found = _class_at(component, index)
+            if found:
+                atoms.append(frozenset(char.lower() for char in found[0]))
+                index = found[1] + 1
+                continue
+        atoms.append(frozenset(ch.lower()))
+        index += 1
+    return atoms
+
+
+def _name_atoms(pattern: str) -> list:
+    return [_STAR if ch == "*" else ch for ch in pattern.casefold()]
+
+
+_SENSITIVE_NAME_ATOMS = tuple(_name_atoms(pattern) for pattern in SENSITIVE_NAMES)
+
+
+def _can_meet(glob: list, name: list) -> bool:
+    seen: dict[tuple[int, int], bool] = {}
+
+    def walk(i: int, j: int) -> bool:
+        if i == len(glob) and j == len(name):
+            return True
+        if (i, j) in seen:
+            return seen[(i, j)]
+        seen[(i, j)] = False
+        if i < len(glob) and glob[i] is _STAR:
+            found = any(walk(i + 1, j + span) for span in range(_GLOB_STAR_LIMIT + 1)
+                        if j + span <= len(name) and "." not in name[j:j + span])
+        elif j < len(name) and name[j] is _STAR:
+            least = 1 if j == len(name) - 1 and name[j - 1:j] == ["."] else 0
+            found = any(walk(i + span, j + 1) for span in range(least, len(glob) - i + 1))
+        elif i < len(glob) and j < len(name) and (not glob[i] or glob[i] & {name[j]}):
+            found = walk(i + 1, j + 1)
+        else:
+            found = False
+        seen[(i, j)] = found
+        return found
+
+    return walk(0, 0)
+
+
+def _glob_names_a_name(component: str) -> bool:
+    if all(ch == "*" for ch in component):
+        return False
+    if component.count("*") > _GLOB_STAR_TOTAL:
+        return True
+    glob = _glob_atoms(component)
+    extension = component.startswith("*.")
+    return any(_can_meet(glob, name) for name in _SENSITIVE_NAME_ATOMS
+               if not extension or name[0] is _STAR)
+
+
+def _glob_names_sensitive(word: str) -> bool:
+    return any(any(ch in c for ch in "*?[") and _glob_names_a_name(c) for c in word.split("/"))
+
+
+def globs_naming_sensitive(command: str, bare_names: bool = False) -> list[str]:
+    masked = _mask_url_spans(command)
+    for opener, closer, mark_open, mark_close in (("[:", ":]", "\x01", "\x02"),
+                                                 ("[=", "=]", "\x03", "\x04")):
+        masked = masked.replace(opener, mark_open).replace(closer, mark_close)
+    found: list[str] = []
+    for word in _WORD_SEPARATORS.split(masked):
+        if not word or word.startswith("-"):
+            continue
+        if not bare_names and not any(c in word for c in "/._"):
+            continue
+        if _is_url_remainder(word) or not any(c in word for c in "*?["):
+            continue
+        for opener, closer, mark_open, mark_close in (("[:", ":]", "\x01", "\x02"),
+                                                     ("[=", "=]", "\x03", "\x04")):
+            word = word.replace(mark_open, opener).replace(mark_close, closer)
+        if _glob_names_sensitive(word):
+            found.append(word)
+    return found
+
+
 def paths_in_command(command: str) -> list[str]:
     found: list[str] = []
     for word in _WORD_SEPARATORS.split(_mask_url_spans(command)):
@@ -561,6 +747,8 @@ def decide(payload: dict) -> str | None:
         for value in values:
             if any(is_sensitive(path) for path in (value, *paths_in_command(value))):
                 return _reason(value)
+            if globs_naming_sensitive(value, bare_names=True):
+                return _reason(value)
         return None
     if tool in SHELL_TOOLS:
         command = tool_input.get("command") or ""
@@ -570,6 +758,8 @@ def decide(payload: dict) -> str | None:
         for path in paths_in_command(command):
             if is_sensitive(path):
                 return _reason(path)
+        for word in globs_naming_sensitive(command):
+            return _reason(word)
         why = refusal_for_command(command)
         if why:
             return (f"keyfence blocked this command: {why}. Secrets must not enter the model "
