@@ -114,7 +114,10 @@ def probe(port: int, host: str = "127.0.0.1", timeout: float = 1.0) -> dict | No
     try:
         conn.request("GET", PROBE_URL, headers={"Host": PROBE_HOST})
         resp = conn.getresponse()
-        body = json.loads(resp.read().decode("utf-8", "replace"))
+        try:
+            body = json.loads(resp.read().decode("utf-8", "replace"))
+        finally:
+            resp.close()
         if resp.status == 200 and isinstance(body, dict) and "keyfence" in body:
             return body
         return None
@@ -382,13 +385,16 @@ class _Termination(SystemExit):
 @contextlib.contextmanager
 def _stop_on_termination_signals():
     numbers = (signal.SIGTERM, signal.SIGHUP) if os.name == "posix" else ()
-    stopping = False
+    received: list[int] = []
 
     def terminate(signum, _frame):
-        nonlocal stopping
-        if not stopping:
-            stopping = True
-            raise _Termination(128 + signum)
+        if not received:
+            received.append(128 + signum)
+            raise _Termination(received[0])
+
+    def check() -> None:
+        if received:
+            raise _Termination(received[0])
 
     previous: dict[signal.Signals, object] = {}
     for signum in numbers:
@@ -397,7 +403,7 @@ def _stop_on_termination_signals():
         with contextlib.suppress(ValueError, OSError):
             previous[signum] = signal.signal(signum, terminate)
     try:
-        yield
+        yield check
     finally:
         for signum, handler in previous.items():
             with contextlib.suppress(ValueError, OSError):
@@ -459,9 +465,10 @@ def run(command: Sequence[str], port: int | None = None, everything: bool = Fals
     extra += extra_record
     proxy = None
     try:
-        with _stop_on_termination_signals():
+        with _stop_on_termination_signals() as check_termination:
             try:
                 proxy = start_proxy(port, proxy_env, proxy_log, timeout, ca_cert, local, extra)
+                check_termination()
                 try:
                     bundle, _ = ensure_bundle(ca_cert)
                 except BundleError as exc:
@@ -472,6 +479,7 @@ def run(command: Sequence[str], port: int | None = None, everything: bool = Fals
                 except FileNotFoundError as exc:
                     print(f"keyfence: {exc}", file=sys.stderr)
                     return 127
+                check_termination()
                 code = _run_foreground(resolved, child_env(os.environ, port, ca_cert, bundle,
                                                            bypass_loopback=not loopback_monitored(config)))
                 if code < 0 and os.name == "posix":
