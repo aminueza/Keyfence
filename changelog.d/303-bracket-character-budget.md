@@ -1,0 +1,1 @@
+- A bracket class that stays under the path count is refused when copying every expanded path would build more than a million characters, so one huge class followed by a long literal cannot spend seconds and hundreds of megabytes inside the guard.

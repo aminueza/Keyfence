@@ -265,6 +265,16 @@ def test_a_word_at_the_expansion_limit_is_still_decided():
     assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": f"cat {word}"}}) is None
 
 
+def test_a_long_word_at_the_path_limit_is_refused_for_its_characters():
+    word = "x.[" + chr(0x4E00) + "-" + chr(0x4E00 + 9999) + "]" + "a" * 20000
+    with pytest.raises(hooks._ExpansionTooWide):
+        hooks._bracket_expansion_size(word)
+    start = time.perf_counter()
+    reason = hooks.decide({"tool_name": "Bash", "tool_input": {"command": "cat " + word}})
+    assert time.perf_counter() - start < 1
+    assert reason and word in reason and "character class" in reason
+
+
 def test_a_word_past_the_expansion_limit_is_refused():
     word = "/tmp/" + "[abcdefghij]" * 5 + "/.env"
     with pytest.raises(hooks._ExpansionTooLarge):

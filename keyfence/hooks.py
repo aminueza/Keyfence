@@ -35,6 +35,10 @@ _URL_WITH_SCHEME = re.compile(r"""(?<![A-Za-z0-9+.-])(?:https?|ftps?|wss?)://[^\
 _GLOB = re.compile(r"[*?]+")
 _BRACKET_CLASS = re.compile(r"\[([^\]/]+)\]")
 _BRACKET_EXPANSION_LIMIT = 10000
+# 10_000 paths of the longest word the count limit still decides (66 characters)
+# is 660_000 characters. One million leaves that word alone and refuses a
+# 10_000-path word whose literal part is tens of kilobytes.
+_BRACKET_EXPANSION_CHAR_BUDGET = 1_000_000
 _BRACKET_TOTAL_LIMIT = 50000
 _PREFIXES = (
     r"(?:(?:sudo|xargs|nohup|time|nice|exec)(?:\s+-\S+(?:\s+[^-\s]\S*)?)*\s+|(?:command(?:\s+-p)?|builtin|eval)\s+|"
@@ -277,12 +281,19 @@ class _ExpansionTooLarge(Exception):
     pass
 
 
+class _ExpansionTooWide(_ExpansionTooLarge):
+    """The path count is within the limit, but copying every path would not be."""
+
+
 def _bracket_expansion_size(word: str) -> int:
     size = 1
+    length = len(word)
     for match in _BRACKET_CLASS.finditer(word):
         size *= len(_bracket_class_chars(match.group(1)))
         if size > _BRACKET_EXPANSION_LIMIT:
             raise _ExpansionTooLarge(word)
+        if size * length > _BRACKET_EXPANSION_CHAR_BUDGET:
+            raise _ExpansionTooWide(word)
     return size
 
 
@@ -393,6 +404,12 @@ def paths_in_command(command: str) -> list[str]:
     return found
 
 
+def _bracket_class_word_refusal(word: str) -> str:
+    return (f"keyfence blocked {word}: it carries so many bracket classes that "
+            f"deciding whether it names a secret file would take too long to be a "
+            f"guard. Write the path without a character class.")
+
+
 def _refusal_for_too_many_bracket_classes(command: str) -> str | None:
     total = 0
     for word in _WORD_SEPARATORS.split(_mask_url_spans(command)):
@@ -402,11 +419,11 @@ def _refusal_for_too_many_bracket_classes(command: str) -> str | None:
             continue
         try:
             total += _bracket_expansion_size(word)
+        except _ExpansionTooWide:
+            return _bracket_class_word_refusal(word)
         except _ExpansionTooLarge:
             if _may_name_sensitive(word):
-                return (f"keyfence blocked {word}: it carries so many bracket classes that "
-                        f"deciding whether it names a secret file would take too long to be a "
-                        f"guard. Write the path without a character class.")
+                return _bracket_class_word_refusal(word)
         if total > _BRACKET_TOTAL_LIMIT:
             return (f"keyfence blocked this command: its bracket classes expand to more than "
                     f"{_BRACKET_TOTAL_LIMIT} paths, so deciding whether one names a secret file "
