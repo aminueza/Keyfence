@@ -102,6 +102,23 @@ def test_an_anthropic_body_without_messages_is_left_alone():
     assert add_notice(body, "api.anthropic.com", path="/v1/messages/batches") == body
 
 
+def test_azure_anthropic_messages_gets_a_top_level_system():
+    body = json.dumps({"model": "claude-x", "max_tokens": 10, "messages": [{"role": "user", "content": "hi"}]})
+    out = load(add_notice(body, "myres.services.ai.azure.com", path="/anthropic/v1/messages"))
+    assert out["system"] == NOTICE
+    assert out["messages"] == [{"role": "user", "content": "hi"}]
+    counted = load(add_notice(body, "myres.services.ai.azure.com", path="/anthropic/v1/messages/count_tokens"))
+    assert counted["system"] == NOTICE
+    assert counted["messages"][0]["role"] == "user"
+
+
+def test_openai_chat_on_an_azure_host_still_gets_a_system_message():
+    body = json.dumps({"model": "gpt", "messages": [{"role": "user", "content": "hi"}]})
+    out = load(add_notice(body, "myres.services.ai.azure.com", path="/openai/deployments/x/chat/completions"))
+    assert "system" not in out
+    assert out["messages"][0] == {"role": "system", "content": NOTICE}
+
+
 @pytest.mark.parametrize("host, path", [
     (VERTEX, "/v1/projects/p/locations/us-east5/endpoints/openapi/chat/completions"),
     ("generativelanguage.googleapis.com", "/v1beta/openai/chat/completions"),

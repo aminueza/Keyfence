@@ -1,0 +1,1 @@
+- A secret removed from a Claude request on Azure AI Foundry is noted in the top-level system field. The Messages API rejects a system role inside messages, which is where the note went before.
