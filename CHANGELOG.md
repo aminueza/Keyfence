@@ -27,6 +27,9 @@
   Terraform references and reads of the environment or of settings are not
   flagged, and a value is ignored only when it starts with a call, not when
   it has a parenthesis anywhere (issue #233).
+- A Gemini request that uses an explicit context cache (`cachedContent`) is
+  left without the notice, because Gemini refuses a `systemInstruction` next to
+  a cache (issue #296).
 - A `logprobs` token that ends with what could be the start of a placeholder stays
   in its own chunk. keyfence held it and joined it to the next chunk's token, so
   the logprobs no longer matched the text; the text itself keeps its hold and a
@@ -69,6 +72,16 @@
 - `doctor` names an exec-form hook by its arguments when its `command` is empty,
   so the message reads "calls hook claude-code" instead of "calls  hook
   claude-code" (issue #313).
+- A held placeholder prefix stays inside the tool call it came from. When a
+  server streams parallel tool calls one per chunk, every call sat at position
+  0 of its own chunk and shared one hold, so the held text of one call moved
+  into the arguments of another, and a placeholder split across two fragments
+  of one call was not restored. A hold now follows the `index` of the list
+  entry it is in, such as a tool call or a choice, instead of the position of
+  that entry in its chunk, and falls back to the position when the `index` is
+  missing or repeats in the same list. While text is held for one call, the
+  output waits for the next fragment of that call or for the `finish_reason`
+  chunk of its choice (issue #322).
 - The Claude Code tool hook refuses a call when it crashes or passes its
   10 second timeout, instead of letting the call through: `install-hooks
   claude-code` and the plugin now give the `PreToolUse` entry
@@ -118,6 +131,20 @@
   `flow.request.set_text` could not encode it as UTF-8; it is now written back
   as the escape it arrived as, and the rest of the non-ASCII text stays
   readable (issue #237).
+- A Claude Code hook in the exec form (`command` plus the arguments `hook
+  claude-code`) counts as keyfence's only when its command is a `keyfence`
+  executable, or when it has no command at all. Another program's hook with
+  the same two arguments used to be taken over: `install-hooks claude-code`
+  rewrote its command to keyfence's path, `--remove` deleted it, and
+  `install-hooks --list` and `doctor` reported it as keyfence's hook. It is
+  now left alone, and the install adds keyfence's own entry beside it;
+  `--list` and `doctor` still report a hook with those arguments when its
+  file name holds `keyfence`. A `keyfence.bat`, `keyfence.cmd` or
+  `keyfence.com` launcher is a `keyfence` executable like `keyfence.exe`, in
+  the shell form too, where the install used to leave such an entry and add
+  a second one. An entry edited to call keyfence through a wrapper with
+  another file name no longer counts as keyfence's, so `--remove` leaves it
+  in place (issue #306).
 - `install-hooks` refuses an unresolved automatic `keyfence` command before
   writing settings or an extension. Missing-script errors now name the Python
   script folders searched; pi's explicit `--command` override still works.
