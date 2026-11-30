@@ -12,6 +12,8 @@ JsonPath = tuple[Any, ...]
 
 NESTED_JSON_FIELDS = ("partial_json", "arguments")
 RESPONSES_API_DELTA_EVENT = "response.function_call_arguments.delta"
+RESPONSE_END_EVENTS = ("response.done", "response.completed", "response.failed",
+                       "response.incomplete")
 
 
 def json_escaped(value: str) -> str:
@@ -97,6 +99,15 @@ def _map_strings(obj, fn, path: JsonPath = (), hold_path: JsonPath = ()):
     return obj
 
 
+def _restore_keys(obj, mapping: dict[str, str]):
+    if isinstance(obj, dict):
+        return {(restore(k, mapping) if isinstance(k, str) else k): _restore_keys(v, mapping)
+                for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_restore_keys(v, mapping) for v in obj]
+    return obj
+
+
 def _choice_index(obj, path: JsonPath):
     if not isinstance(obj, dict) or path[:1] != ("choices",) or len(path) < 2:
         return None
@@ -106,18 +117,20 @@ def _choice_index(obj, path: JsonPath):
 
 
 class Event:
-    def __init__(self, raw: str):
+    def __init__(self, raw: str, document: bool = False):
         self.raw = raw
         self.lines = raw.split("\n")
         self.data_index = next(
             (i for i, line in enumerate(self.lines) if line.startswith("data:")), None)
         self.obj = None
         self.dirty = False
-        if self.data_index is not None:
-            try:
-                self.obj = json.loads(self.lines[self.data_index][5:].strip())
-            except ValueError:
-                self.obj = None
+        if self.data_index is None and not document:
+            return
+        payload = raw if self.data_index is None else self.lines[self.data_index][5:].strip()
+        try:
+            self.obj = json.loads(payload)
+        except ValueError:
+            self.obj = None
 
     def get(self, path: JsonPath):
         node = self.obj
@@ -135,10 +148,18 @@ class Event:
     def render(self) -> str:
         if not self.dirty:
             return self.raw
+        try:
+            body = json.dumps(self.obj, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+        except (TypeError, ValueError, UnicodeEncodeError):
+            return self.raw
+        if self.data_index is None:
+            return body
         lines = list(self.lines)
-        lines[self.data_index] = "data: " + json.dumps(
-            self.obj, ensure_ascii=False, separators=(",", ":"))
+        lines[self.data_index] = "data: " + body
         return "\n".join(lines)
+
+
+_HELD_LIMIT = 256
 
 
 class SSERestorer:
@@ -175,6 +196,34 @@ class SSERestorer:
         data = self.feed(chunk)
         return [data] if data else []
 
+    def feed_frame(self, text: str, mapping: dict[str, str]) -> str:
+        self.queue.clear()
+        if mapping is not self.mapping:
+            self.mapping = mapping
+            self.tokens = tuple(mapping)
+            self.max_len = max(len(t) for t in self.tokens)
+        event = Event(text, document=True)
+        if not isinstance(event.obj, (dict, list)):
+            return restore_json(text, self.mapping)
+        self._process(event)
+        frame_type = event.obj.get("type") if isinstance(event.obj, dict) else None
+        if isinstance(frame_type, str) and frame_type in RESPONSE_END_EVENTS:
+            self.held.clear()
+        streamed = isinstance(frame_type, str) and frame_type.endswith(".delta")
+        for key, held in list(self.held.items()):
+            held_event, partial, path = held
+            if held_event is not event:
+                continue
+            if streamed:
+                event.set(path, event.get(path)[:-len(partial)])
+            else:
+                self.held.pop(key, None)
+        with_keys = _restore_keys(event.obj, self.mapping)
+        if with_keys != event.obj:
+            event.obj = with_keys
+            event.dirty = True
+        return "".join(self._drain())
+
     def _next_boundary(self) -> int | None:
         candidates = [
             self.pending.find(sep) + len(sep)
@@ -191,11 +240,10 @@ class SSERestorer:
         return None
 
     def _release_held(self, index, whole_item: bool = False) -> None:
-        keys_to_remove = [
+        for key in [
             k for k in self.held
             if k[1] == index or (whole_item and isinstance(k[1], tuple) and k[1][0] == index[0])
-        ]
-        for key in keys_to_remove:
+        ]:
             self.held.pop(key)
 
     def _process(self, event: Event) -> None:
@@ -215,9 +263,11 @@ class SSERestorer:
             self._release_held(index, whole_item=event_type == "response.output_item.done" and isinstance(index, tuple))
         complete = typed and event_type.startswith("response.") and not event_type.endswith(".delta")
         family = event_type.removesuffix(".delta").removesuffix(".done") if typed else None
+        item_id = obj.get("item_id") if isinstance(obj, dict) else None
 
         def fn(path: JsonPath, hold_path: JsonPath, s: str) -> str:
-            held_key = (hold_path, _choice_index(obj, path) if index is None else index, family)
+            held_key = (hold_path, _choice_index(obj, path) if index is None else index,
+                        family, item_id)
             previous = self.held.pop(held_key, None)
             if previous is not None:
                 prev_event, partial, prev_path = previous
@@ -232,7 +282,7 @@ class SSERestorer:
                 escape = 0
             s = restore(s, self.mapping, escape)
             suffix = None if complete or "logprobs" in path else partial_suffix(s, self.tokens, self.max_len)
-            if suffix:
+            if suffix and len(self.held) < _HELD_LIMIT:
                 self.held[held_key] = (event, suffix, path)
             return s
 

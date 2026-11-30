@@ -1,4 +1,5 @@
 import gzip
+import io
 import json
 import os
 import re
@@ -13,6 +14,7 @@ from mitmproxy.test import tflow, tutils
 from mitmproxy.websocket import Opcode, WebSocketData, WebSocketMessage
 
 import keyfence.addon as addon_module
+import keyfence.streaming as streaming_module
 from keyfence.addon import ENV_VAULT_VAR, MAPPING_KEY, STREAMED_KEY, KeyFence
 from keyfence.detectors import ScanReport
 from keyfence.vault import Vault
@@ -909,6 +911,179 @@ def test_websocket_placeholders_are_restored_in_the_frames_that_come_back(guard)
     assert json.loads(sent.text)["text"] == f"use {token} now"
     back = send_frame(kf, flow, f"the key is {token}", from_client=False)
     assert back.text == f"the key is {KEY}" and not back.dropped
+
+
+def test_a_placeholder_split_across_websocket_frames_is_restored(guard):
+    kf = guard("placeholder")
+    flow = make_ws_flow()
+    send_frame(kf, flow, json.dumps({"text": f"use {KEY} now"}))
+    token = next(iter(flow.metadata[MAPPING_KEY]))
+    pieces = ('{"cmd":"echo ', token[:9], token[9:], '"}')
+    frames = [send_frame(kf, flow, json.dumps(
+        {"type": "response.function_call_arguments.delta", "delta": piece}), from_client=False)
+        for piece in pieces]
+    joined = "".join(json.loads(frame.text)["delta"] for frame in frames)
+    assert joined == '{"cmd":"echo ' + KEY + '"}'
+    assert "<<SECRET" not in joined
+
+
+def test_a_function_call_argument_delta_with_a_quote_in_the_value_stays_valid_json(guard):
+    secret = "pa" + '"' + "ssword-value"
+    Vault().add(secret)
+    kf = guard("placeholder")
+    flow = make_ws_flow()
+    send_frame(kf, flow, json.dumps({"text": f"the password is {secret} ok"}))
+    token = next(iter(flow.metadata[MAPPING_KEY]))
+    frames = [send_frame(kf, flow, json.dumps(
+        {"type": "response.function_call_arguments.delta", "delta": piece}), from_client=False)
+        for piece in ('{"cmd":"login ', token + '"}')]
+    joined = "".join(json.loads(frame.text)["delta"] for frame in frames)
+    assert json.loads(joined)["cmd"] == "login " + secret
+
+
+def test_a_partial_that_never_completes_is_sent_out_by_the_next_frame(guard):
+    kf = guard("placeholder")
+    flow = make_ws_flow()
+    send_frame(kf, flow, json.dumps({"text": f"use {KEY} now"}))
+    frames = [send_frame(kf, flow, json.dumps(
+        {"type": "response.function_call_arguments.delta", "delta": piece}), from_client=False)
+        for piece in ('{"cmd":"cat <<', 'EOF"}')]
+    joined = "".join(json.loads(frame.text)["delta"] for frame in frames)
+    assert joined == '{"cmd":"cat <<EOF"}'
+
+
+SECOND = "ghp_" + "Zx9QwErTyUiOpAsDfGhJkLzXcVbNmQ1234567"
+
+
+def test_a_placeholder_added_after_the_restorer_was_built_is_still_restored(guard):
+    kf = guard("placeholder")
+    flow = make_ws_flow()
+    send_frame(kf, flow, json.dumps({"text": f"use {KEY} now"}))
+    send_frame(kf, flow, json.dumps({"type": "session.updated"}), from_client=False)
+    send_frame(kf, flow, json.dumps({"text": f"and {SECOND} too"}))
+    token = next(t for t, value in flow.metadata[MAPPING_KEY].items() if value == SECOND)
+    back = send_frame(kf, flow, json.dumps({"delta": f"got {token}"}), from_client=False)
+    assert json.loads(back.text)["delta"] == f"got {SECOND}"
+
+
+def test_a_placeholder_used_as_a_json_key_in_a_websocket_frame_is_restored(guard):
+    kf = guard("placeholder")
+    flow = make_ws_flow()
+    send_frame(kf, flow, json.dumps({"text": f"use {KEY} now"}))
+    token = next(iter(flow.metadata[MAPPING_KEY]))
+    back = send_frame(kf, flow, json.dumps({token: "value"}), from_client=False)
+    assert json.loads(back.text) == {KEY: "value"}
+
+
+def test_a_placeholder_used_as_a_json_key_inside_a_list_is_restored(guard):
+    kf = guard("placeholder")
+    flow = make_ws_flow()
+    send_frame(kf, flow, json.dumps({"text": f"use {KEY} now"}))
+    token = next(iter(flow.metadata[MAPPING_KEY]))
+    back = send_frame(kf, flow, json.dumps({"items": [{token: "value"}]}), from_client=False)
+    assert json.loads(back.text) == {"items": [{KEY: "value"}]}
+
+
+def test_a_bare_json_string_websocket_frame_is_restored(guard):
+    kf = guard("placeholder")
+    flow = make_ws_flow()
+    send_frame(kf, flow, json.dumps({"text": f"use {KEY} now"}))
+    token = next(iter(flow.metadata[MAPPING_KEY]))
+    back = send_frame(kf, flow, json.dumps(f"the key is {token}"), from_client=False)
+    assert json.loads(back.text) == f"the key is {KEY}"
+
+
+def test_a_partial_does_not_move_into_another_items_delta(guard):
+    kf = guard("placeholder")
+    flow = make_ws_flow()
+    send_frame(kf, flow, json.dumps({"text": f"use {KEY} now"}))
+
+    def delta(item_id, text):
+        frame = {"type": "response.output_text.delta", "item_id": item_id,
+                 "output_index": 0, "content_index": 0, "delta": text}
+        return json.loads(send_frame(kf, flow, json.dumps(frame), from_client=False).text)["delta"]
+
+    assert delta("item_a", "if a <") == "if a "
+    assert delta("item_b", "hello") == "hello"
+    assert delta("item_a", "b then") == "<b then"
+
+
+def test_a_partial_is_not_carried_into_the_next_websocket_response(guard):
+    kf = guard("placeholder")
+    flow = make_ws_flow()
+    send_frame(kf, flow, json.dumps({"text": f"use {KEY} now"}))
+    token = next(iter(flow.metadata[MAPPING_KEY]))
+
+    def delta(text):
+        frame = {"type": "response.output_text.delta", "output_index": 0,
+                 "content_index": 0, "delta": text}
+        return json.loads(send_frame(kf, flow, json.dumps(frame), from_client=False).text)["delta"]
+
+    assert delta("see " + token[:9]) == "see "
+    send_frame(kf, flow, json.dumps({"type": "response.done", "response": {"id": "r1"}}),
+               from_client=False)
+    assert delta("Hello") == "Hello"
+
+
+def test_a_flow_is_still_serialisable_after_a_websocket_restore(guard):
+    from mitmproxy import io as mio
+
+    kf = guard("placeholder")
+    flow = make_ws_flow()
+    send_frame(kf, flow, json.dumps({"text": f"use {KEY} now"}))
+    send_frame(kf, flow, json.dumps({"type": "response.output_text.delta", "output_index": 0,
+                                     "content_index": 0, "delta": "a value"}), from_client=False)
+    buffer = io.BytesIO()
+    mio.FlowWriter(buffer).add(flow)
+    assert len(buffer.getvalue()) > 100
+
+
+def test_a_top_level_json_array_websocket_frame_is_restored(guard):
+    kf = guard("placeholder")
+    flow = make_ws_flow()
+    send_frame(kf, flow, json.dumps({"text": f"use {KEY} now"}))
+    token = next(iter(flow.metadata[MAPPING_KEY]))
+    back = send_frame(kf, flow, json.dumps(["jr", "ref", "topic", "event", {"k": token}]),
+                      from_client=False)
+    assert not back.dropped
+    assert json.loads(back.text)[4] == {"k": KEY}
+
+
+def test_a_frame_that_fails_does_not_glue_itself_to_the_next_one(guard, monkeypatch):
+    kf = guard("placeholder")
+    flow = make_ws_flow()
+    send_frame(kf, flow, json.dumps({"text": f"use {KEY} now"}))
+    real = streaming_module.SSERestorer._process
+
+    def failing(self, event):
+        real(self, event)
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(streaming_module.SSERestorer, "_process", failing)
+    send_frame(kf, flow, json.dumps({"a": 1}), from_client=False)
+    monkeypatch.setattr(streaming_module.SSERestorer, "_process", real)
+    back = send_frame(kf, flow, json.dumps({"b": 2}), from_client=False)
+    assert json.loads(back.text) == {"b": 2}
+
+
+def test_a_websocket_frame_that_is_not_a_delta_keeps_its_own_characters(guard):
+    kf = guard("placeholder")
+    flow = make_ws_flow()
+    send_frame(kf, flow, json.dumps({"text": f"use {KEY} now"}))
+    for text in ("if a <", "hello"):
+        frame = {"type": "conversation.item.created",
+                 "item": {"content": [{"type": "text", "text": text}]}}
+        back = send_frame(kf, flow, json.dumps(frame), from_client=False)
+        assert back.text == json.dumps(frame)
+
+
+def test_a_websocket_frame_without_a_placeholder_passes_through_byte_for_byte(guard):
+    kf = guard("placeholder")
+    flow = make_ws_flow()
+    send_frame(kf, flow, json.dumps({"text": f"use {KEY} now"}))
+    for text in ('{"type": "session.updated"}', '{"type": "response.done"}'):
+        back = send_frame(kf, flow, text, from_client=False)
+        assert back.text == text and not back.dropped
 
 
 def test_websocket_server_frames_are_untouched_without_a_mapping(guard):
