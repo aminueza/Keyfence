@@ -282,15 +282,39 @@ class _ExpansionTooWide(_ExpansionTooLarge):
     pass
 
 
+def _bracket_class_spans(word: str) -> list[tuple[int, int, str]]:
+    spans = []
+    index = 0
+    length = len(word)
+    while index < length:
+        if word[index] != "[":
+            index += 1
+            continue
+        start = index
+        index += 1
+        body = index
+        while index < length and word[index] not in "]/":
+            index += 1
+        if index < length and word[index] == "]" and index > body:
+            spans.append((start, index + 1, word[body:index]))
+            index += 1
+            continue
+        if index >= length:
+            break
+        index = start + 1 if word[index] == "]" else index
+    return spans
+
+
 def _expanded_bracket_length(word: str) -> int:
-    return len(word) - sum(len(match.group(0)) - 1 for match in _BRACKET_CLASS.finditer(word))
+    return len(word) - sum(end - start - 1 for start, end, _body in _bracket_class_spans(word))
 
 
 def _bracket_expansion_size(word: str) -> int:
-    length = _expanded_bracket_length(word)
+    spans = _bracket_class_spans(word)
+    length = len(word) - sum(end - start - 1 for start, end, _body in spans)
     size = 1
-    for match in _BRACKET_CLASS.finditer(word):
-        size *= len(_bracket_class_chars(match.group(1)))
+    for _start, _end, body in spans:
+        size *= len(_bracket_class_chars(body))
         if size > _BRACKET_EXPANSION_LIMIT:
             raise _ExpansionTooLarge(word)
         if size * length > _BRACKET_EXPANSION_CHAR_BUDGET:

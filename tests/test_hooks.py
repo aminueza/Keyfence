@@ -292,6 +292,13 @@ def test_expanded_length_keeps_a_word_at_the_path_limit():
     assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": f"cat {word}"}}) is None
 
 
+def test_unmatched_brackets_do_not_stall_the_guard():
+    command = "cat x.*[a-z]" + "[" * 40000
+    start = time.perf_counter()
+    hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+    assert time.perf_counter() - start < 1
+
+
 def test_words_that_each_fit_are_refused_when_their_characters_add_up():
     word = "x.[" + chr(0x4E00) + "-" + chr(0x4E00 + 9999) + "]" + "a" * 89
     assert hooks._bracket_expansion_size(word) * hooks._expanded_bracket_length(word) < hooks._BRACKET_EXPANSION_CHAR_BUDGET
