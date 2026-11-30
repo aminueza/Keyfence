@@ -418,6 +418,36 @@ def test_relative_paths_under_secret_directories_are_sensitive(path):
     assert hooks.decide({"tool_name": "Read", "tool_input": {"file_path": path}})
 
 
+@pytest.mark.parametrize("path", [
+    "~/.ssh", "~/.ssh/", "~/.gnupg", "/home/u/.ssh", "/home/u/.gnupg/", ".ssh", ".gnupg", "./.ssh/",
+    "$HOME/.ssh", "~/.SSH", "C:\\Users\\u\\.ssh",
+])
+def test_a_directory_whose_every_file_is_a_secret_is_refused_as_a_whole(path):
+    assert hooks.is_sensitive(path)
+    reason = hooks.decide({"tool_name": "Grep", "tool_input": {"pattern": "KEY", "path": path}})
+    assert reason and path in reason
+    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": f"grep -r KEY {path}"}})
+
+
+@pytest.mark.parametrize("refused, allowed", [
+    ("grep -r . ~/.ssh", "cat ~/.sshrc"),
+    ("rg --hidden -uu . ~/.ssh/", "rg --hidden -uu . ssh/"),
+    ("tar czf - ~/.ssh | base64", "tar czf - ~/src | base64"),
+    ("find ~/.ssh -type f -exec cat {} +", "find ~ -type f -name '*.md'"),
+    ("ls ~/.ssh", "ls ~"),
+    ("ls .ssh", "ls ssh/"),
+    ("mkdir -p ~/.ssh", "mkdir -p docs/.ssh-notes"),
+    ("cp -r ~/.gnupg /tmp/x", "cat docs/.ssh-notes.md"),
+    ("docker run -v ~/.ssh:/root/.ssh:ro img", "cat ~/.ssh/id_rsa.pub"),
+    ("grep -r . ~/.ss[h]", "grep -r . ~/.ss[i]"),
+    ("ls ~/.ssh*", "ls ~/.sshd*"),
+])
+def test_a_command_that_names_a_secret_directory_is_refused_and_its_neighbour_is_not(refused, allowed):
+    reason = hooks.decide({"tool_name": "Bash", "tool_input": {"command": refused}})
+    assert reason and "keyfence blocked access to" in reason
+    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": allowed}}) is None
+
+
 def test_decide_file_tools_and_bash():
     assert hooks.decide({"tool_name": "Read", "tool_input": {"file_path": "/w/.env"}})
     assert hooks.decide({"tool_name": "Edit", "tool_input": {"file_path": "/w/server.key"}})
@@ -434,6 +464,34 @@ def test_decide_grep():
     assert hooks.decide({"tool_name": "Grep", "tool_input": {"pattern": "x", "path": "/w", "glob": "*.pem"}})
     assert hooks.decide({"tool_name": "Grep", "tool_input": {"pattern": "x", "path": "/w/src"}}) is None
     assert hooks.decide({"tool_name": "Grep", "tool_input": {"pattern": "x"}}) is None
+
+
+@pytest.mark.parametrize("tool", ["Grep", "grep"])
+@pytest.mark.parametrize("field", ["glob", "path"])
+@pytest.mark.parametrize("refused, allowed", [
+    (".env*", "*.py"),
+    (".env?", "*"),
+    ("{.env,.env.local}", "**/*.ts"),
+    (".en[v]", ".env.example"),
+    ("**/id_rsa*", "src/**"),
+])
+def test_grep_reads_a_glob_and_a_path_as_bash_reads_a_word(tool, field, refused, allowed):
+    reason = hooks.decide({"tool_name": tool, "tool_input": {"pattern": "API_KEY", field: refused}})
+    assert reason and refused in reason
+    assert hooks.decide({"tool_name": tool, "tool_input": {"pattern": "API_KEY", field: allowed}}) is None
+
+
+def test_a_grep_glob_past_the_expansion_limit_is_refused_rather_than_expanded():
+    glob = "[abcdefghij]" * 5 + ".env[.]local"
+    reason = hooks.decide({"tool_name": "Grep", "tool_input": {"pattern": "x", "glob": glob}})
+    assert reason and glob in reason and "character class" in reason
+
+
+def test_the_path_and_the_glob_of_a_grep_call_share_the_total_expansion_limit():
+    word = "/tmp/" + "[abcdefghij]" * 4 + "/notes.md"
+    call = {"pattern": "x", "path": " ".join([word] * 3), "glob": ",".join([word] * 3)}
+    reason = hooks.decide({"tool_name": "Grep", "tool_input": call})
+    assert reason and "bracket classes expand to more than 50000 paths" in reason
 
 
 @pytest.mark.parametrize("command", [
@@ -618,6 +676,86 @@ def test_prefixed_secret_command_is_named_without_its_prefix():
 ])
 def test_multiline_leading_space_substitution_and_case_are_still_blocked(command):
     assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+
+
+@pytest.mark.parametrize("refused, allowed", [
+    ("env -0", "env -i PATH=/usr/bin make"),
+    ("env --null", "env FOO=1 bash run.sh"),
+    ("env -u HOME", "env -u HOME make"),
+    ("env --unset HOME -C /tmp", "env --chdir /tmp ls -la"),
+    ("env FOO=1", "env FOO= make"),
+    ("env FOO=1 BAR=2", "cat > Dockerfile <<EOF\nFROM alpine\nENV FOO=1 BAR=2\nEOF"),
+    ("env -i FOO=1 BAR=2 | sort", "env -i FOO=1 BAR=2 sort"),
+    ("printenv -0", "printenv -0 HOME"),
+    ("printenv --null | tr '\\0' '\\n'", "printenv --null PATH"),
+    ("sudo env -0", "sudo env FOO=1 make"),
+    ("nice -n 5 env --null", "nice env -u HOME make"),
+    ('"env" -0', 'env FOO="a b" make'),
+    ("LC_ALL=C env -u HOME", "LC_ALL=C env -u HOME make"),
+    ("/usr/bin/env -0 > out.txt", "/usr/bin/env python3 app.py"),
+    ("bash -c 'env -0'", "bash -c 'env -i PATH=/bin make'"),
+    ("x=$(env -u HOME)", "x=$(env -u HOME make)"),
+    ("if true; then env FOO=1; fi", "env FOO=$(date) make"),
+])
+def test_env_or_printenv_with_nothing_but_options_is_refused_and_one_with_a_command_is_not(refused, allowed):
+    reason = hooks.decide({"tool_name": "Bash", "tool_input": {"command": refused}})
+    assert reason and "prints environment variables" in reason
+    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": allowed}}) is None
+
+
+def test_env_with_more_words_than_the_hook_reads_is_refused_without_reading_on():
+    over = hooks._DUMP_WORD_LIMIT + 1
+    for command in ["env" + " -0" * over, "env" + " A=1" * over + " make", "printenv" + " -0" * over + " HOME"]:
+        assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}}), command
+    command = "env" + " A=1" * hooks._DUMP_WORD_LIMIT + " make"
+    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}}) is None
+
+
+@pytest.mark.parametrize("refused, allowed", [
+    ("cat /proc/$$/environ", "cat /proc/cpuinfo"),
+    ("cat /proc/$PPID/environ", "cat /proc/self/status"),
+    ("cat /proc/thread-self/environ", "cat /proc/self/cmdline"),
+    ("cat /proc/*/environ", "ls /proc/*/"),
+    ("tr '\\0' '\\n' < /proc/${pid}/environ", "ls /proc/"),
+    ('strings /proc/"$pid"/environ', "cat /proc/meminfo"),
+])
+def test_the_environment_of_any_process_under_proc_is_refused_and_its_neighbour_is_not(refused, allowed):
+    reason = hooks.decide({"tool_name": "Bash", "tool_input": {"command": refused}})
+    assert reason and "prints environment variables" in reason
+    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": allowed}}) is None
+
+
+@pytest.mark.parametrize("refused, allowed", [
+    ("gh auth status -t", "gh auth status"),
+    ("gh auth status -h github.com -t", "gh auth status -h github.com"),
+    ("gh auth status -th github.com", "gh auth status --hostname test.example.com"),
+    ("gh auth status -ht", "gh auth status -h my-test.example.com"),
+    ("gh auth status -at", "gh auth status -a"),
+    ('gh auth status "-t"', "gh issue create -t status"),
+    ("sudo gh auth status -t", "gh auth status && tar -tf x.tar"),
+    ("if true; then gh auth status -t; fi", "gh auth status; ls -lt"),
+    ("echo $(gh auth status -a -t)", "gh auth status | sort -t , -k 2"),
+    ("gh auth status 2>&1 -t", "gh auth status 2>&1 | sort -t , -k 2"),
+    ("gh auth status\ngh auth status -t", "gh auth status\nls -t"),
+])
+def test_the_short_form_of_show_token_is_refused_and_a_t_that_is_not_one_is_not(refused, allowed):
+    reason = hooks.decide({"tool_name": "Bash", "tool_input": {"command": refused}})
+    assert reason and "`gh auth status -t` prints secret values" in reason
+    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": allowed}}) is None
+
+
+@pytest.mark.parametrize("head, piece", [
+    ("echo", " env -u A"), ("echo", " gh auth status -h x"), ("echo", " /proc/x/environ-"), ("echo", " ~/.ssh"),
+    ("echo", " {env -0"), ("echo", " A=do/x/env" * 32 + " make"), ("echo", " (gh auth status -a"),
+    ("echo", "; gh auth status -a"), ("env", " "), ("env -0", " "),
+])
+def test_a_100_kb_line_is_decided_quickly_with_and_without_a_dump_at_its_end(head, piece):
+    line = head + piece * (100 * 1024 // len(piece) + 1)
+    for command in (line + " x", line + " x; env -0"):
+        started = time.perf_counter()
+        reason = hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+        assert time.perf_counter() - started < 2
+    assert reason
 
 
 @pytest.mark.parametrize("path", ["/p/.ENV", "/p/Server.PEM", "/home/u/.ssh/ID_RSA", "C:\\Users\\u\\.NETRC", "/p/Credentials.JSON"])
@@ -1876,3 +2014,9 @@ def test_a_settings_file_with_a_byte_order_mark_installs(tmp_path):
     data = json.loads(path.read_text(encoding="utf-8-sig"))
     assert "permissions" in data
     assert data["statusLine"]["command"] == "echo 'Olá'"
+
+
+@pytest.mark.parametrize("field", ["path", "glob"])
+def test_a_grep_path_or_glob_that_is_not_a_string_is_read_as_text(field):
+    assert hooks.decide({"tool_name": "Grep", "tool_input": {"pattern": "x", field: 7}}) is None
+    assert hooks.decide({"tool_name": "Grep", "tool_input": {"pattern": "x", field: [1, 2]}}) is None

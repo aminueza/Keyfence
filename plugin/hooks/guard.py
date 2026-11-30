@@ -23,6 +23,7 @@ SENSITIVE_PATHS = (
     "*/.aws/credentials", "*/.docker/config.json", "*/.ssh/*", "*/.kube/config",
     "*/.config/gcloud/*credentials*", "*/.gnupg/*",
 )
+SENSITIVE_DIRS = tuple(pattern[:-2] for pattern in SENSITIVE_PATHS if pattern.endswith("/*"))
 SAFE_NAMES = (".env.example", ".env.sample", ".env.template", ".env.dist", "*.pub", "mitmproxy-ca-cert.pem")
 SAFE_ENV_NAMES = tuple(name for name in SAFE_NAMES if name.startswith(".env"))
 FILE_TOOLS = {"read", "edit", "write", "multiedit", "notebookedit"}
@@ -41,13 +42,14 @@ _PREFIXES = (
 _START = r"(?:^|[;&|(`{]|\b(?:then|do|else)\b)\s*" + _PREFIXES + r"(?:(?:/[\w.-]+)+/)?"
 _DECLARE = r"(?:declare|typeset)(?P<opts>(?:\s+-[A-Za-z]+)*)"
 _FUNCTION_OPTION = re.compile(r"[fF]")
+_DUMP_END = r"\s*(?:[\"']\s*)?(?:$|[;&|)>`])"
 _DUMP_COMMANDS = re.compile(
-    _START + r"(?:env|printenv|export(?:\s+-p)?|set|\"(?:env|printenv|set)\"|'(?:env|printenv|set)'|" + _DECLARE + r")\s*[\"']?\s*(?:$|[;&|)>`])",
+    _START + r"(?:env|printenv|export(?:\s+-p)?|set|\"(?:env|printenv|set)\"|'(?:env|printenv|set)'|" + _DECLARE + r")" + _DUMP_END,
     re.MULTILINE)
 _SECRET_VAR = r"[A-Za-z_]*(?:SECRET|TOKEN|KEY|PASSWORD|PASSWD|CREDENTIAL)[A-Za-z_]*"
 _NAMED_DUMP = re.compile(
     _START + r"(?:printenv\s+" + _SECRET_VAR + r"\b|(?:echo|printf)\b[^;&|\n]*\$\{?" + _SECRET_VAR + r"\b)|"
-    r"/proc/(?:self|\d+)/environ", re.IGNORECASE | re.MULTILINE)
+    r"/proc/[^/\s]+/environ", re.IGNORECASE | re.MULTILINE)
 _HERESTRING_DUMP = re.compile(r"<<<(?!<)[^;&|\n]*\$\{?" + _SECRET_VAR + r"\b", re.IGNORECASE)
 _OPTION_LIMIT = 32
 _SEGMENT_SCAN_LIMIT = 500
@@ -240,7 +242,7 @@ def is_sensitive(path: str) -> bool:
     if any(fnmatch.fnmatch(name, pattern) for pattern in SENSITIVE_NAMES):
         return True
     full = str(posix) if posix.is_absolute() else "/" + str(posix)
-    return any(fnmatch.fnmatch(full, pattern) for pattern in SENSITIVE_PATHS)
+    return any(fnmatch.fnmatch(full, pattern) for pattern in SENSITIVE_PATHS + SENSITIVE_DIRS)
 
 
 def _is_url_remainder(word: str) -> bool:
@@ -299,7 +301,8 @@ def _bracket_class_chars(body: str) -> list[str]:
 
 
 _SENSITIVE_LITERALS = tuple(sorted({
-    max(re.split(r"[*?]", pattern.casefold()), key=len) for pattern in SENSITIVE_NAMES + SENSITIVE_PATHS
+    max(re.split(r"[*?]", pattern.casefold()), key=len)
+    for pattern in SENSITIVE_NAMES + SENSITIVE_PATHS + SENSITIVE_DIRS
 }))
 
 
@@ -411,11 +414,45 @@ def _refusal_for_too_many_bracket_classes(command: str) -> str | None:
     return None
 
 
+_DUMP_WORD_LIMIT = 32
+_ARG_CHAR = r"[^\s;&|()<>`]"
+_ENV_VALUE_OPTION = r"(?:-u|--unset|-C|--chdir)(?!" + _ARG_CHAR + r")"
+_ENV_WORD = (
+    r"\s+(?:" + _ENV_VALUE_OPTION + r"(?:\s+" + _ARG_CHAR + r"+|(?!\s+" + _ARG_CHAR + r"))"
+    r"|(?!" + _ENV_VALUE_OPTION + r")-" + _ARG_CHAR + r"*|[A-Za-z_]\w*=" + _ARG_CHAR + r"*)")
+_PRINTENV_WORD = r"\s+-" + _ARG_CHAR + r"*"
+
+
+def _nothing_but(word: str) -> str:
+    return (f"(?:(?:{word}){{1,{_DUMP_WORD_LIMIT}}}{_DUMP_END}"
+            f"|(?:{word}){{{_DUMP_WORD_LIMIT + 1}}})")
+
+
+_OPTION_DUMPS = re.compile(
+    _START + r"[\"']?(?:env[\"']?" + _nothing_but(_ENV_WORD)
+    + r"|printenv[\"']?" + _nothing_but(_PRINTENV_WORD) + r")", re.MULTILINE)
+_SEGMENT_END = re.compile(r"[;|\n]|(?<!>)&(?!>)")
+_GH_AUTH_STATUS = re.compile(_START + r"gh\s+auth\s+status\b", re.IGNORECASE)
+_SHORT_OPTION_WITH_T = re.compile(r"[\s\"']-[a-su-z]*t", re.IGNORECASE)
+
+
+def _shows_the_gh_token(command: str) -> bool:
+    for segment in _SEGMENT_END.split(command):
+        if _SHORT_OPTION_WITH_T.search(segment):
+            status = _GH_AUTH_STATUS.search(segment)
+            if status and _SHORT_OPTION_WITH_T.search(segment, status.end()):
+                return True
+    return False
+
+
 def refusal_for_command(command: str) -> str | None:
     dump = [m for m in _DUMP_COMMANDS.finditer(command)
             if not _FUNCTION_OPTION.search(m.group("opts") or "")]
-    if dump or _NAMED_DUMP.search(command) or _HERESTRING_DUMP.search(command):
+    if (dump or _NAMED_DUMP.search(command) or _HERESTRING_DUMP.search(command)
+            or ("env" in command and _OPTION_DUMPS.search(command))):
         return "it prints environment variables that hold the secrets keyfence protects"
+    if _shows_the_gh_token(command):
+        return "`gh auth status -t` prints secret values"
     m = _SECRET_COMMANDS.search(command)
     if m:
         return f"`{m.group('cmd')}` prints secret values"
@@ -436,8 +473,12 @@ def decide(payload: dict) -> str | None:
             return _reason(path)
         return None
     if tool in GREP_TOOLS:
-        for value in (tool_input.get("path") or "", tool_input.get("glob") or ""):
-            if value and is_sensitive(value):
+        values = [str(value) for value in (tool_input.get("path"), tool_input.get("glob")) if value]
+        oversized = _refusal_for_too_many_bracket_classes(" ".join(values))
+        if oversized:
+            return oversized
+        for value in values:
+            if any(is_sensitive(path) for path in (value, *paths_in_command(value))):
                 return _reason(value)
         return None
     if tool in SHELL_TOOLS:
