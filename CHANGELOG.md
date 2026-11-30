@@ -56,6 +56,16 @@
 - `doctor` names an exec-form hook by its arguments when its `command` is empty,
   so the message reads "calls hook claude-code" instead of "calls  hook
   claude-code" (issue #313).
+- A held placeholder prefix stays inside the tool call it came from. When a
+  server streams parallel tool calls one per chunk, every call sat at position
+  0 of its own chunk and shared one hold, so the held text of one call moved
+  into the arguments of another, and a placeholder split across two fragments
+  of one call was not restored. A hold now follows the `index` of the list
+  entry it is in, such as a tool call or a choice, instead of the position of
+  that entry in its chunk, and falls back to the position when the `index` is
+  missing or repeats in the same list. While text is held for one call, the
+  output waits for the next fragment of that call or for the `finish_reason`
+  chunk of its choice (issue #322).
 - The Claude Code tool hook refuses a call when it crashes or passes its
   10 second timeout, instead of letting the call through: `install-hooks
   claude-code` and the plugin now give the `PreToolUse` entry
