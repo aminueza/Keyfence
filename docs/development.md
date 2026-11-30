@@ -151,6 +151,22 @@ pip-compile --allow-unsafe --generate-hashes --no-emit-index-url --strip-extras 
   --output-file=requirements-docker.txt requirements-docker.in
 ```
 
+Compile `requirements-docker.txt` on Linux. On macOS, `pip-compile` replaces
+`mitmproxy-linux` with `mitmproxy-macos`, and the image then fails to
+install. A container does it from any machine:
+
+```bash
+docker run --rm --platform linux/amd64 -v "$PWD:/w" -w /w python:3.12-slim \
+  sh -c "pip install pip-tools && pip-compile --allow-unsafe --generate-hashes \
+  --no-emit-index-url --strip-extras --output-file=requirements-docker.txt requirements-docker.in"
+```
+
+Four tornado advisories stay open in the image, because mitmproxy does not
+allow tornado 6.6 yet: GHSA-r4j5-9xpp-3985, GHSA-pcg2-g6cj-q92c,
+GHSA-5cjw-f85j-cv6r and GHSA-pw9p-v7r6-gx4p. They are in the HTTP server and
+the `RedirectHandler` of tornado, which `mitmweb` uses. keyfence starts
+`mitmdump`, and nothing in keyfence imports tornado.
+
 Dependabot proposes updates for both files, for the base image digest in the
 `Dockerfile` and for the actions.
 
