@@ -1,0 +1,1 @@
+- Bound the total characters produced by a bracket-class expansion before building the paths, so a word with a long literal suffix cannot stall the agent hook (issue #303).
