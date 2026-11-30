@@ -40,6 +40,19 @@
   hook, so `Get-Content .env` ran unchecked. Running `keyfence install-hooks
   claude-code` again updates the matcher of an existing install, and `keyfence
   doctor` warns while it is out of date (issue #225).
+- A registered secret that holds a space, a tab, a quote, a backslash or one
+  of `,;{}()[]<>` is found in running text, after `-p` or `NAME=`, between
+  two commas and in a URL, and is redacted whole, so a JSON body stays valid.
+  The vault check hashes tokens and such a value is never one token, so it was
+  found only as a whole quoted string or a whole JSON string. For such a value
+  the vault file now records three lengths, in one list that is not linked to
+  the hashes: the length of the value in bytes, and the lengths of the run of
+  separators or of other characters that it starts with and that it ends
+  with. The scan hashes a stretch of text only when it has such a shape and
+  stands between two token edges, so 20 of these values add about 3% to the
+  scan of a 1 MB body. A value that an older version registered gets its
+  record when it is registered again, for example by `keyfence import`
+  (issue #323).
 - In `placeholder` mode, a `response.function_call_arguments.delta` frame on
   a WebSocket, or line of a JSON-lines response, gets its value escaped for
   the arguments JSON it is part of, as in a stream, so a secret with `"`,

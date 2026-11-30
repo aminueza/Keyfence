@@ -1519,3 +1519,15 @@ def test_run_with_a_record_path_that_is_a_directory_says_so_and_leaves_no_vault(
     env_dir = runner.DEFAULT_DIR / "env"
     assert not env_dir.exists() or list(env_dir.iterdir()) == []
     assert "cmd" not in seen, "the proxy was started for a record path that cannot be written"
+
+
+def test_build_env_vault_records_the_shape_of_a_value_that_holds_a_space(home):
+    phrase = "correct" + " horse battery"
+    built = runner.build_env_vault({"APP_PASSPHRASE": phrase, "GITHUB_TOKEN": "ghp_" + "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789"})
+    try:
+        env_vault = Vault(path=built.path)
+        assert env_vault.count() == 2 and env_vault.contains(phrase)
+        assert env_vault.shapes == [(7, 21, 7)]
+        assert json.loads(built.path.read_text())["shapes"] == [[7, 21, 7]]
+    finally:
+        built.remove_files()

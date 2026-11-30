@@ -25,7 +25,14 @@ On disk it keeps:
   A slow password hash such as PBKDF2 or scrypt is not an option here: the
   proxy computes one digest per token of every request, a few hundred per
   request, and must answer in milliseconds. Protect the file like the CA
-  key below, and prefer registering long random values.
+  key below, and prefer registering long random values. For a value that
+  holds whitespace, a quote, a backtick, a backslash, a control character
+  or one of `,;{}()[]<>`, the file also records three numbers: the length
+  of the value in bytes, and the lengths of the run of such characters or
+  of other characters that it starts with and that it ends with. These
+  records are one list that is not linked to a digest. A reader of the file
+  learns these lengths, which narrows an offline guess: for a passphrase,
+  the length of its first word, of its last word and of the whole.
 - `~/.keyfence/audit.log`: one line per request, or per scanned Claude
   Code prompt, with findings, with a masked
   preview and the JSON key, never the value. A preview is two characters at
@@ -33,7 +40,7 @@ On disk it keeps:
   its kind and its length alone, because a preview of a short secret is most
   of the secret. Mode 0600, like the vault.
 - `~/.keyfence/env/`: the environment snapshot of a running `keyfence exec`,
-  hashes only, deleted by the proxy at startup.
+  in the same format as the vault, deleted by the proxy at startup.
 - `~/.keyfence/proxy.log`: the proxy's own output during `keyfence exec`:
   the startup summary (version, mode, host count, rule count, vault size)
   and one line per detection with the host, the number of secrets and

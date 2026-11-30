@@ -3,6 +3,7 @@ import pytest
 import base64
 import time
 import json
+import re
 
 from keyfence.detectors import (
     BUILTIN_RULES, Finding, ScanConfig, ScanReport, _scan_rules, scan, scan_report,
@@ -932,3 +933,206 @@ def test_vault_catches_a_secret_with_token_split_characters_after_an_assignment(
     body = json.dumps({"messages": [{"role": "user", "content": template.format(S=VAULT_PUNCTUATED_SECRET)}]})
     findings = scan(body, vault=vault, config=cfg)
     assert [(f.kind, f.value) for f in findings] == [("vault", VAULT_PUNCTUATED_SECRET)]
+
+
+VAULT_ONLY = ScanConfig(patterns_enabled=False, entropy_enabled=False, gitleaks=False)
+SEPARATED_SECRETS = {
+    "punctuation": "Pa" + ";ss,w0rd(x)9",
+    "double quote": "aB3" + '"xK9qLmN2',
+    "single quote": "aB3" + "'xK9qLmN2",
+    "backslash": "aB3" + "\\xK9qLmN2",
+    "space": "correct" + " horse battery",
+    "tab": "correct" + "\thorse\tbattery",
+    "newline": "line one" + "\nline two",
+    "starts with one": ";lead" + "ing secret",
+    "ends with one": "trail" + "ing secret;",
+    "quoted": '"aB3 xK9' + 'qLmN2"',
+    "bracketed": "(aB3)" + " xK9qLmN2 ]}",
+    "accents": "senha" + " \u00e7\u00e3 segura 1",
+    "emoji": "chave" + " \U0001f511 secreta 2026",
+    "wide space": "chave" + "\u3000secreta",
+    "only separators": "(;)," * 3,
+}
+RUNNING_TEXT = [
+    "my password is {S} ok",
+    "mysql -u root -p{S} db",
+    "user,{S},host",
+    "{S}",
+    "the value '{S}' is set",
+    'the value "{S}" is set',
+]
+EDGE_TEXT = [
+    "the password is {S}.",
+    "is it {S}?",
+    "it is ...{S}...",
+    "echo {S}|base64",
+    "see x/{S}/y",
+    "[{S}]",
+    "({S}).",
+    "\u3000{S}\u3000",
+    "\u4e2d\u6587 {S} \u4e2d\u6587",
+    "A=1\nDB_PASSWORD={S}\nB=2",
+    "password: {S} next",
+    "mysql -u root --password={S} db",
+    "curl -u admin:{S} https://h",
+    "https://u:{S}@h.example/x",
+]
+
+
+def cut(body: str, findings) -> str:
+    for f in sorted(findings, key=lambda found: found.start, reverse=True):
+        body = body[:f.start] + "[REDACTED:vault]" + body[f.end:]
+    return body
+
+
+@pytest.mark.parametrize("config", [VAULT_ONLY, ScanConfig()], ids=["vault only", "default"])
+@pytest.mark.parametrize("secret", SEPARATED_SECRETS.values(), ids=SEPARATED_SECRETS)
+def test_vault_finds_a_secret_that_holds_separators_in_plain_text(vault, secret, config):
+    vault.add(secret)
+    for template in RUNNING_TEXT + EDGE_TEXT:
+        text = template.format(S=secret)
+        findings = [f for f in scan(text, vault=Vault(path=vault.path), config=config) if f.kind == "vault"]
+        assert [(f.value, text[f.start:f.end]) for f in findings] == [(secret, secret)], template
+
+
+@pytest.mark.parametrize("config", [VAULT_ONLY, ScanConfig()], ids=["vault only", "default"])
+@pytest.mark.parametrize("ensure_ascii", [True, False])
+@pytest.mark.parametrize("secret", SEPARATED_SECRETS.values(), ids=SEPARATED_SECRETS)
+def test_a_secret_that_holds_separators_is_cut_whole_out_of_a_json_body(vault, secret, ensure_ascii, config):
+    vault.add(secret)
+    for template in RUNNING_TEXT + EDGE_TEXT:
+        body = json.dumps({"messages": [{"role": "user", "content": template.format(S=secret)}]},
+                          ensure_ascii=ensure_ascii)
+        findings = [f for f in scan(body, vault=Vault(path=vault.path), config=config) if f.kind == "vault"]
+        assert [f.value for f in findings] == [secret], template
+        assert body[findings[0].start:findings[0].end] == json.dumps(secret, ensure_ascii=ensure_ascii)[1:-1]
+        rewritten = cut(body, findings)
+        assert json.loads(rewritten)["messages"][0]["content"] == template.format(S="[REDACTED:vault]")
+        assert all(part not in rewritten for part in re.findall(r"[A-Za-z0-9]{3,}", secret))
+
+
+@pytest.mark.parametrize("name", ["punctuation", "space"])
+def test_a_secret_that_holds_separators_is_not_cut_out_of_a_longer_word(vault, name):
+    secret = SEPARATED_SECRETS[name]
+    vault.add_many([secret, VAULT_DELIMITER_SECRET])
+    assert [f.value for f in scan(f"my password is {secret} ok", vault=vault, config=VAULT_ONLY)] == [secret]
+    for template in ["x{S}", "{S}x", "a.{S}", "{S}.b", "-P{S}", "--{S}", "\u4e2d{S}", "{S}\u6587", "-p.{S}"]:
+        assert scan(template.format(S=secret), vault=vault, config=VAULT_ONLY) == [], template
+        assert scan(template.format(S=VAULT_DELIMITER_SECRET), vault=vault, config=VAULT_ONLY) == [], template
+
+
+@pytest.mark.parametrize("template", [
+    "https://h.example/{S}/x", "path/{S}", "#{S}", "a@{S}", "{S}+b", "{S}%20", "*{S}*", "~{S}", "a:{S}:b", "-p{S}",
+    "${S}", "/api?x=1&token={S}", "[{S}]", "({S})", "..{S}!!", ".-p{S}", "x=-p{S}", "{S}.:x", "a/..{S}",
+])
+def test_a_secret_that_holds_a_space_is_found_wherever_a_plain_secret_is(vault, template):
+    spaced = SEPARATED_SECRETS["space"]
+    vault.add_many([spaced, VAULT_DELIMITER_SECRET])
+    for secret in (VAULT_DELIMITER_SECRET, spaced):
+        text = template.format(S=secret)
+        assert [text[f.start:f.end] for f in scan(text, vault=vault, config=VAULT_ONLY)] == [secret]
+
+
+@pytest.mark.parametrize("text", [
+    "battery horse correct", "correct-horse-battery", "correct  horse  battery", "correct\nhorse\nbattery",
+    "Correct Horse Battery", "correct horse", "horse battery", "correct,horse,battery", "correct horse\tbattery",
+    "correct\u00a0horse\u00a0battery", "correct horse batteries", "incorrect horse battery",
+])
+def test_the_words_of_a_passphrase_in_another_order_or_with_other_separators_do_not_match(vault, text):
+    secret = SEPARATED_SECRETS["space"]
+    vault.add(secret)
+    assert [f.value for f in scan(f"my password is {secret} ok", vault=vault, config=VAULT_ONLY)] == [secret]
+    for template in RUNNING_TEXT:
+        body = json.dumps({"content": template.format(S=text)})
+        assert scan(body, vault=vault, config=VAULT_ONLY) == []
+        assert scan(template.format(S=text), vault=vault, config=VAULT_ONLY) == []
+
+
+def test_a_canary_with_a_space_is_reported_as_a_canary(vault):
+    canary = "canary" + " value 0123456789"
+    vault.add_canary(canary, "/work/.env")
+    text = f"the tool printed {canary} again"
+    findings = scan(text, vault=vault, config=VAULT_ONLY)
+    assert [(f.kind, f.value, text[f.start:f.end]) for f in findings] == [("canary", canary, canary)]
+
+
+def test_every_occurrence_of_a_secret_that_holds_a_space_is_reported(vault):
+    secret = SEPARATED_SECRETS["space"]
+    vault.add(secret)
+    text = f"first {secret}, then again{secret}glued"
+    assert [text[f.start:f.end] for f in scan(text, vault=vault, config=VAULT_ONLY)] == [secret, secret]
+
+
+def test_the_longer_of_two_registered_values_that_start_together_is_the_one_reported(vault):
+    shorter = "correct-horse" + "-2026"
+    longer = shorter + " battery staple"
+    vault.add_many([shorter, longer, shorter + " bat", shorter + " b"])
+    text = f"my password is {longer} ok, the other is {shorter}"
+    assert [text[f.start:f.end] for f in scan(text, vault=vault, config=VAULT_ONLY)] == [longer, shorter]
+
+
+def test_a_lone_surrogate_near_a_secret_that_holds_a_space_does_not_stop_the_scan(vault):
+    secret = SEPARATED_SECRETS["space"]
+    vault.add(secret)
+    text = "abcdefg " + chr(0xD83D) + " ijklmnop " + chr(0xDCFF) + secret + chr(0xD83D)
+    assert [text[f.start:f.end] for f in scan(text, vault=vault, config=VAULT_ONLY)] == [secret]
+
+
+def test_a_vault_file_from_main_finds_the_secret_once_it_is_registered_again(vault):
+    secret = SEPARATED_SECRETS["space"]
+    vault.add(secret)
+    data = json.loads(vault.path.read_text())
+    del data["shapes"]
+    vault.path.write_text(json.dumps(data))
+    sentence = f"my password is {secret} ok"
+    older = Vault(path=vault.path)
+    assert scan(sentence, vault=older, config=VAULT_ONLY) == []
+    assert [f.value for f in scan(f"the value '{secret}' is set", vault=older, config=VAULT_ONLY)] == [secret]
+    older.add(secret)
+    assert [f.value for f in scan(sentence, vault=Vault(path=vault.path), config=VAULT_ONLY)] == [secret]
+
+
+def test_a_secret_shorter_than_a_raised_minimum_length_is_not_looked_for(vault):
+    secret = "ab cd" + " ef gh"
+    vault.add(secret)
+    data = json.loads(vault.path.read_text())
+    data["min_length"] = len(secret) + 1
+    vault.path.write_text(json.dumps(data))
+    raised = Vault(path=vault.path)
+    assert raised.shapes == [(2, 11, 2)]
+    assert scan(f"my password is {secret} ok", vault=raised, config=VAULT_ONLY) == []
+
+
+def digests_asked(vault, monkeypatch) -> list[str]:
+    asked = []
+    contains = vault.contains
+
+    def counting(value):
+        asked.append(value)
+        return contains(value)
+
+    monkeypatch.setattr(vault, "contains", counting)
+    return asked
+
+
+def test_only_a_stretch_with_the_shape_of_a_registered_value_costs_a_digest(vault, monkeypatch):
+    secret = SEPARATED_SECRETS["space"]
+    vault.add_many([secret] + ["%s horse%s battery" % ("c" * size, "y" * size) for size in range(8, 208)])
+    assert len(vault.shapes) == 201
+    asked = digests_asked(vault, monkeypatch)
+    decoy = "nowhere" + " horse battery"
+    words = "abcdefgh ijkl mnopqrst uvw correct horses battery (some) code = values; "
+    text = words * 3000 + decoy + " " + secret + " " + "a b c d e f 0 1 2 3 " * 3000
+    assert [f.value for f in scan(text, vault=vault, config=VAULT_ONLY)] == [secret]
+    assert sorted(value for value in asked if " " in value) == [secret, secret, decoy]
+
+
+def test_scan_stays_fast_with_many_long_registered_values_that_hold_separators(vault):
+    passphrases = [" ".join(["word%d" % n] * n) for n in range(2, 60)]
+    pasted = "\n".join("line %04d of a pasted credentials file" % n for n in range(120))
+    vault.add_many([*passphrases, pasted])
+    text = "plain words and (some) code = values; " * 6000 + pasted + " and " + passphrases[3] + " 1 2 3 4" * 20000
+    started = time.perf_counter()
+    findings = scan(text, vault=vault, config=VAULT_ONLY)
+    assert time.perf_counter() - started < 2.0
+    assert [f.value for f in findings] == [pasted, passphrases[3]]
