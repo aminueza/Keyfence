@@ -5,6 +5,7 @@
 ## What changed
 
 <!-- What the change is and why it is shaped this way. Name the files that carry it and the costs a reviewer has to accept. -->
+<!-- A user-visible change adds its entry as a file in changelog.d/ and does not edit CHANGELOG.md (docs/development.md, Conventions). -->
 
 ## How to test
 
