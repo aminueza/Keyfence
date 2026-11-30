@@ -35,6 +35,7 @@ _URL_WITH_SCHEME = re.compile(r"""(?<![A-Za-z0-9+.-])(?:https?|ftps?|wss?)://[^\
 _GLOB = re.compile(r"[*?]+")
 _BRACKET_CLASS = re.compile(r"\[([^\]/]+)\]")
 _BRACKET_EXPANSION_LIMIT = 10000
+_BRACKET_EXPANSION_CHAR_LIMIT = 1024 * 1024
 _BRACKET_TOTAL_LIMIT = 50000
 _PREFIXES = (
     r"(?:(?:sudo|xargs|nohup|time|nice|exec)(?:\s+-\S+(?:\s+[^-\s]\S*)?)*\s+|(?:command(?:\s+-p)?|builtin|eval)\s+|"
@@ -279,10 +280,14 @@ class _ExpansionTooLarge(Exception):
 
 def _bracket_expansion_size(word: str) -> int:
     size = 1
+    expanded_length = len(word)
     for match in _BRACKET_CLASS.finditer(word):
         size *= len(_bracket_class_chars(match.group(1)))
+        expanded_length -= len(match.group(0)) - 1
         if size > _BRACKET_EXPANSION_LIMIT:
             raise _ExpansionTooLarge(word)
+    if size * expanded_length > _BRACKET_EXPANSION_CHAR_LIMIT:
+        raise _ExpansionTooLarge(word)
     return size
 
 

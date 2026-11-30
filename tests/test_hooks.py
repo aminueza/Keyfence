@@ -2020,3 +2020,24 @@ def test_a_settings_file_with_a_byte_order_mark_installs(tmp_path):
 def test_a_grep_path_or_glob_that_is_not_a_string_is_read_as_text(field):
     assert hooks.decide({"tool_name": "Grep", "tool_input": {"pattern": "x", field: 7}}) is None
     assert hooks.decide({"tool_name": "Grep", "tool_input": {"pattern": "x", field: [1, 2]}}) is None
+
+
+def test_bracket_expansion_is_bounded_by_output_characters(monkeypatch):
+    word = "x.[" + chr(0x4E00) + "-" + chr(0x4E00 + 9999) + "]" + "a" * 20000 + "*"
+    with pytest.raises(hooks._ExpansionTooLarge):
+        hooks._bracket_expansion_size(word)
+    monkeypatch.setattr(hooks, "_expand_bracket_classes", lambda word: pytest.fail("expanded"))
+    reason = hooks.decide({"tool_name": "Bash", "tool_input": {"command": "cat " + word}})
+    assert reason and "character class" in reason
+
+
+def test_expansion_character_budget_accepts_equality_and_rejects_one_over(monkeypatch):
+    monkeypatch.setattr(hooks, "_BRACKET_EXPANSION_CHAR_LIMIT", 10, raising=False)
+    assert hooks._bracket_expansion_size(".[ab]xxx") == 2
+    with pytest.raises(hooks._ExpansionTooLarge):
+        hooks._bracket_expansion_size(".[ab]xxxx")
+
+
+def test_expansion_character_budget_counts_output_not_bracket_syntax(monkeypatch):
+    monkeypatch.setattr(hooks, "_BRACKET_EXPANSION_CHAR_LIMIT", 12, raising=False)
+    assert hooks._expand_bracket_classes(".[abcdef]") == [".a", ".b", ".c", ".d", ".e", ".f"]
