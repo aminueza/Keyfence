@@ -589,6 +589,36 @@ def test_listing_and_unrelated_commands_with_global_options_still_pass(command):
     assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}}) is None
 
 
+@pytest.mark.parametrize("command", [
+    "gcloud beta secrets versions access latest --secret s",
+    "gcloud alpha secrets versions access latest --secret s",
+    "gcloud alpha auth print-access-token",
+    "gcloud beta auth print-identity-token",
+    "gcloud beta auth application-default print-access-token",
+    "gcloud --project p beta secrets versions access latest --secret s",
+    "gcloud beta --project p secrets versions access latest --secret s",
+])
+def test_a_gcloud_release_track_word_does_not_hide_a_secret_command(command):
+    reason = hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+    assert reason and "keyfence blocked" in reason
+
+
+@pytest.mark.parametrize("command", [
+    "gcloud beta secrets list", "gcloud alpha compute instances list", "gcloud beta auth list",
+    "gcloud --project p beta secrets list", "gcloud beta secrets versions list",
+])
+def test_a_gcloud_release_track_word_on_an_unrelated_command_still_passes(command):
+    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}}) is None
+
+
+def test_a_gcloud_track_word_between_two_option_runs_is_decided_quickly():
+    command = "echo" + " -x beta -x {gcloud" * 500 + "; aws secretsmanager get-secret-value --secret-id app"
+    assert len(command) > 9 * 1024
+    started = time.perf_counter()
+    hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+    assert time.perf_counter() - started < 1
+
+
 @pytest.mark.parametrize("piece", [" {aws -x", " (aws -x", " (kubectl -o", " (op ", " {op --a",
                                  " (kubectl -o get get get"])
 def test_a_100_kb_line_of_nested_command_starts_is_decided_quickly(piece):
@@ -608,6 +638,9 @@ def test_a_100_kb_line_of_nested_command_starts_is_decided_quickly(piece):
     "kubectl" + " -v 1" * 33 + " get secret db -o yaml",
     "kubectl get" + " -v 1" * 33 + " secret db -o yaml",
     'op item get "A&B"' + " --vault v" * 60 + " --reveal",
+    "gcloud beta" + " -q" * 33 + " auth print-access-token",
+    "gcloud beta" + " -q" * 33 + " secrets versions access latest --secret s",
+    "gcloud --project p beta" + " -q" * 33 + " secrets versions access latest --secret s",
 ])
 def test_a_command_past_the_option_or_length_limit_is_refused(command):
     reason = hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})

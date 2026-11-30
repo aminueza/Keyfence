@@ -59,6 +59,7 @@ _KUBECTL_SECRET = r"(?<!\S)(?:[\w.-]+,)*secrets?(?:/\S*)?(?:,[\w.-]+)*(?!\S)"
 _KUBECTL_SECRET_TYPE = r"(?<!\S)(?:[\w.-]+,)*secrets?/\S*(?!\S)"
 _KUBECTL_DATA_FORMAT = (r"(?:(?:-o|--output)[\s=]*[\"']?"
                         r"(?:yaml|kyaml|json|jsonpath|go-template|custom-columns|template)|--template\b)")
+_GCLOUD_TRACK = rf"(?:\s+(?:alpha|beta)\b{_O})?"
 _KUBECTL_GET_SECRET = (rf"(?:{_O}\s+get\b{_O}\s+{_KUBECTL_SECRET}"
                        rf"|(?=[^;&|\n]{{0,{_SEGMENT_SCAN_LIMIT}}}\sget\b)(?=[^;&|\n<>]{{0,{_SEGMENT_SCAN_LIMIT}}}{_KUBECTL_SECRET_TYPE}))")
 _SECRET_COMMANDS = re.compile(
@@ -70,8 +71,8 @@ _SECRET_COMMANDS = re.compile(
     rf"vault{_O}\s+(?:kv\s+get|read)|doppler{_O}\s+secrets(?:\s+(?:download|get)\b|(?![^;&|\n]*--only-names))|"
     rf"kubectl(?=[^\n]{{0,{_SEGMENT_SCAN_LIMIT}}}{_KUBECTL_DATA_FORMAT}){_KUBECTL_GET_SECRET}|"
     rf"kubectl{_O}\s+config\s+view\b(?=.*--raw)|"
-    rf"gcloud{_O}\s+secrets\s+versions\s+access|"
-    rf"gcloud{_O}\s+auth\s+(?:application-default\s+)?print-(?:access|identity)-token|"
+    rf"gcloud{_O}{_GCLOUD_TRACK}\s+secrets\s+versions\s+access|"
+    rf"gcloud{_O}{_GCLOUD_TRACK}\s+auth\s+(?:application-default\s+)?print-(?:access|identity)-token|"
     rf"az{_O}\s+keyvault\s+secret\s+show|az{_O}\s+account\s+get-access-token|"
     rf"gh{_O}\s+auth\s+(?:token|status\b(?=.*--show-token))|heroku{_O}\s+config(?::get)?|"
     rf"infisical{_O}\s+(?:secrets|export)|bw{_O}\s+(?:get|list\s+items)"
@@ -79,8 +80,8 @@ _SECRET_COMMANDS = re.compile(
 _LONG_LINE = rf"(?=[^\n]{{{_SEGMENT_SCAN_LIMIT + 1}}})"
 _UNCHECKED_COMMANDS = re.compile(
     _START + r"(?P<cmd>"
-    rf"(?:aws|op|vault|doppler|kubectl|gcloud|az|gh|heroku|infisical|bw|kubectl{_O}\s+get)"
-    rf"(?=(?:{_OPTION}){{{_OPTION_LIMIT + 1}}})|"
+    rf"(?:aws|op|vault|doppler|kubectl|gcloud|az|gh|heroku|infisical|bw|kubectl{_O}\s+get"
+    rf"|gcloud{_O}\s+(?:alpha|beta))(?=(?:{_OPTION}){{{_OPTION_LIMIT + 1}}})|"
     rf"op{_LONG_LINE}(?={_O}\s+item\s+get\b)|kubectl{_LONG_LINE}(?={_KUBECTL_GET_SECRET})"
     r")", re.IGNORECASE | re.MULTILINE)
 HOOK_COMMAND = "keyfence hook claude-code"
