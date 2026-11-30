@@ -109,7 +109,7 @@ def test_azure_anthropic_messages_gets_a_top_level_system():
     assert out["messages"] == [{"role": "user", "content": "hi"}]
     counted = load(add_notice(body, "myres.services.ai.azure.com", path="/anthropic/v1/messages/count_tokens"))
     assert counted["system"] == NOTICE
-    assert counted["messages"][0]["role"] == "user"
+    assert counted["messages"] == [{"role": "user", "content": "hi"}]
 
 
 def test_openai_chat_on_an_azure_host_still_gets_a_system_message():
