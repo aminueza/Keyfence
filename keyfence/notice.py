@@ -60,13 +60,15 @@ def add_notice(body: str, host: str, mode: str = "redact", path: str = "") -> st
     host = host.lower()
     path = path.split("?", 1)[0].lower()
     messages = obj.get("messages")
+    anthropic_shape = path.endswith(("/v1/messages", "/v1/messages/count_tokens"))
     if path.endswith(("/converse", "/converse-stream")):
         system = obj.get("system", [])
         if not isinstance(system, list):
             return body
         obj["system"] = [*system, {"text": text}]
     elif ("system" in obj or "anthropic_version" in obj or "/publishers/anthropic/" in path
-          or (_is_host(host, ANTHROPIC_HOSTS) and isinstance(messages, list))):
+          or (isinstance(messages, list)
+              and (anthropic_shape or _is_host(host, ANTHROPIC_HOSTS)))):
         obj["system"] = _append_text(obj.get("system", ""), text)
     elif "instructions" in obj and isinstance(obj["instructions"], str):
         obj["instructions"] = _append_text(obj["instructions"], text)
