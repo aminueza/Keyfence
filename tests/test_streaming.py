@@ -68,6 +68,200 @@ def test_event_with_non_json_data():
     assert ev.render() == "data: [DONE]\n\n"
 
 
+def chat_choice_chunk(index: int, content: str) -> str:
+    payload = {"choices": [{"index": index, "delta": {"content": content}}]}
+    return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+
+
+def tool_chunk(calls, finish_reason=None):
+    choice = {"index": 0, "delta": {"tool_calls": calls}, "finish_reason": finish_reason}
+    return f"data: {json.dumps({'choices': [choice]})}\n\n"
+
+
+def tool_call(index, text):
+    return {"index": index, "function": {"arguments": text}}
+
+
+def tool_arguments(output):
+    events = [json.loads(block[5:]) for block in output.decode().split("\n\n") if block.startswith("data:")]
+    return [call["function"]["arguments"] for event in events
+            for call in event["choices"][0]["delta"].get("tool_calls", [])]
+
+
+def test_interleaved_tool_calls_keep_fragments_separate():
+    r = SSERestorer(MAPPING)
+    chunks = [tool_chunk([tool_call(0, 'a<')]), tool_chunk([tool_call(1, 'b')]),
+              tool_chunk([tool_call(0, 'x')])]
+    out = b''.join(r.feed(chunk.encode()) for chunk in chunks) + r.feed(b'')
+    assert tool_arguments(out) == ['a', 'b', '<x']
+
+
+def test_tool_call_placeholder_follows_index_when_position_changes():
+    r = SSERestorer(MAPPING)
+    chunks = [tool_chunk([tool_call(0, 'other'), tool_call(1, '<<SEC')]),
+              tool_chunk([tool_call(1, 'RET_1>>')])]
+    out = b''.join(r.feed(chunk.encode()) for chunk in chunks) + r.feed(b'')
+    assert tool_arguments(out) == ['other', '', KEY]
+
+
+def test_tool_call_placeholder_follows_choice_when_choice_position_changes():
+    r = SSERestorer(MAPPING)
+    first = {"choices": [
+        {"index": 0, "delta": {"tool_calls": [tool_call(0, "other")]}},
+        {"index": 1, "delta": {"tool_calls": [tool_call(0, "<<SEC")]}},
+    ]}
+    second = {"choices": [{"index": 1, "delta": {"tool_calls": [tool_call(0, "RET_1>>")]}}]}
+    out = b''.join(r.feed(f"data: {json.dumps(event)}\n\n".encode()) for event in (first, second)) + r.feed(b'')
+    events = [json.loads(block[5:]) for block in out.decode().split("\n\n") if block.startswith("data:")]
+    assert events[0]["choices"][1]["delta"]["tool_calls"][0]["function"]["arguments"] == ""
+    assert events[1]["choices"][0]["delta"]["tool_calls"][0]["function"]["arguments"] == KEY
+
+
+def test_placeholder_fragments_in_different_tool_calls_are_not_combined():
+    r = SSERestorer(MAPPING)
+    chunks = [tool_chunk([tool_call(0, '<<SEC')]), tool_chunk([tool_call(1, 'RET_1>>')]),
+              tool_chunk([tool_call(0, 'x')])]
+    out = b''.join(r.feed(chunk.encode()) for chunk in chunks) + r.feed(b'')
+    assert tool_arguments(out) == ['', 'RET_1>>', '<<SECx']
+
+
+def test_duplicate_tool_indexes_do_not_share_a_hold():
+    r = SSERestorer(MAPPING)
+    assert r.feed(tool_chunk([tool_call(0, 'a<'), tool_call(0, 'b')]).encode()) == b''
+    out = r.feed(tool_chunk([tool_call(1, 'c')], 'tool_calls').encode())
+    assert tool_arguments(out) == ['a<', 'b', 'c']
+
+
+def test_missing_tool_index_and_finish_release():
+    r = SSERestorer(MAPPING)
+    assert r.feed(tool_chunk([{"function": {"arguments": 'a<'}}]).encode()) == b''
+    assert r.feed(tool_chunk([tool_call(1, 'b')]).encode()) == b''
+    out = r.feed(tool_chunk([], 'tool_calls').encode())
+    assert tool_arguments(out) == ['a<', 'b']
+
+
+def test_a_placeholder_split_across_interleaved_tool_calls_is_restored_as_valid_json_in_its_own_call():
+    value = 'pa"ss\\w'
+    r = SSERestorer({"<<SECRET_1>>": value})
+    chunks = [tool_chunk([tool_call(0, '{"k": "<<SEC')]), tool_chunk([tool_call(1, '{"b": 1}')]),
+              tool_chunk([tool_call(0, 'RET_1>>"}')])]
+    first, other, last = tool_arguments(b"".join(r.feed(chunk.encode()) for chunk in chunks) + r.feed(b""))
+    assert json.loads(first + last) == {"k": value}
+    assert json.loads(other) == {"b": 1}
+
+
+def chat_choices(output: bytes) -> list[tuple[int, str]]:
+    found = []
+    for block in output.decode().split("\n\n"):
+        for line in block.split("\n"):
+            if line.startswith("data:"):
+                for choice in json.loads(line[5:]).get("choices", []):
+                    found.append((choice["index"], choice["delta"]["content"]))
+    return found
+
+
+def test_a_choice_hold_is_released_by_its_finish_reason_chunk():
+    r = SSERestorer(MAPPING)
+    assert r.feed(chat_choice_chunk(0, "a<").encode()) == b""
+    assert r.feed(chat_choice_chunk(1, "div").encode()) == b""
+    finished = json.dumps({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]})
+    assert r.feed(f"data: {finished}\n\n".encode()) != b""
+    assert r.feed(chat_choice_chunk(1, "y").encode()) != b""
+
+
+def test_a_choice_index_that_is_not_an_integer_uses_its_position():
+    r = SSERestorer(MAPPING)
+    odd = json.dumps({"choices": [{"index": [0], "delta": {"content": "a<"}}]})
+    assert r.feed(f"data: {odd}\n\n".encode()) == b""
+    out = r.feed(chat_choice_chunk(1, "div").encode()) + r.feed(b"")
+    assert chat_choices(out)[-1] == (1, "div")
+
+
+def test_a_hold_stays_with_its_own_choice_when_choices_arrive_one_per_chunk():
+    r = SSERestorer(MAPPING)
+    out = (r.feed(chat_choice_chunk(0, "a<").encode()) + r.feed(chat_choice_chunk(1, "div").encode())
+           + r.feed(chat_choice_chunk(0, "x").encode()) + r.feed(chat_choice_chunk(1, "y").encode()) + r.feed(b""))
+    assert chat_choices(out) == [(0, "a"), (1, "div"), (0, "<x"), (1, "y")]
+
+
+def test_a_placeholder_split_across_interleaved_choices_is_restored_in_its_own_choice():
+    r = SSERestorer(MAPPING)
+    out = (r.feed(chat_choice_chunk(0, "use <<SEC").encode()) + r.feed(chat_choice_chunk(1, "other").encode())
+           + r.feed(chat_choice_chunk(0, "RET_1>> end").encode()) + r.feed(b""))
+    assert chat_choices(out) == [(0, "use "), (1, "other"), (0, f"{KEY} end")]
+
+
+def chat_choices_chunk(*choices: tuple[int, str]) -> str:
+    payload = {"choices": [{"index": index, "delta": {"content": content}} for index, content in choices]}
+    return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+
+
+def test_a_content_hold_follows_its_choice_when_the_choice_changes_position_in_the_chunk():
+    r = SSERestorer(MAPPING)
+    out = (r.feed(chat_choices_chunk((0, "other"), (1, "use <<SEC")).encode())
+           + r.feed(chat_choice_chunk(1, "RET_1>> end").encode()) + r.feed(b""))
+    assert chat_choices(out) == [(0, "other"), (1, "use "), (1, f"{KEY} end")]
+
+
+def test_a_held_lt_is_not_moved_behind_later_text_of_its_choice_when_the_choice_changes_position():
+    r = SSERestorer(MAPPING)
+    out = (r.feed(chat_choices_chunk((0, "x"), (1, "a <")).encode()) + r.feed(chat_choice_chunk(1, "b").encode())
+           + r.feed(chat_choices_chunk((0, "y"), (1, "c")).encode()) + r.feed(b""))
+    assert chat_choices(out) == [(0, "x"), (1, "a "), (1, "<b"), (0, "y"), (1, "c")]
+
+
+def test_a_placeholder_that_ends_on_the_finish_reason_chunk_is_restored():
+    r = SSERestorer(MAPPING)
+    last = json.dumps({"choices": [{"index": 0, "delta": {"content": "RET_1>> ok"}, "finish_reason": "stop"}]})
+    out = r.feed(chat_choice_chunk(0, "use <<SEC").encode()) + r.feed(f"data: {last}\n\n".encode()) + r.feed(b"")
+    assert chat_choices(out) == [(0, "use "), (0, f"{KEY} ok")]
+
+
+def test_choices_that_is_not_a_list_passes_through():
+    r = SSERestorer(MAPPING)
+    out = r.feed(b'data: {"choices": 5}\n\n') + r.feed(b"")
+    assert out == b'data: {"choices": 5}\n\n'
+
+
+def chat_chunk(content: str, token: str | None = None) -> str:
+    choice = {"index": 0, "delta": {"content": content}}
+    if token is not None:
+        choice["logprobs"] = {"content": [{"token": token, "logprob": -0.1}]}
+    return f"data: {json.dumps({'choices': [choice]}, ensure_ascii=False)}\n\n"
+
+
+def logprobs_tokens(output: bytes) -> list[str]:
+    found = []
+    for block in output.decode().split("\n\n"):
+        for line in block.split("\n"):
+            if line.startswith("data:"):
+                obj = json.loads(line[5:])
+                entry = obj.get("choices", [{}])[0].get("logprobs")
+                if entry:
+                    found.extend(token["token"] for token in entry["content"])
+    return found
+
+
+def test_a_logprobs_token_that_starts_like_a_placeholder_stays_in_its_chunk():
+    r = SSERestorer(MAPPING)
+    out = r.feed(chat_chunk("a", "<").encode()) + r.feed(chat_chunk("b", "div").encode()) + r.feed(b"")
+    assert texts(out) == ["a", "b"]
+    assert logprobs_tokens(out) == ["<", "div"]
+
+
+def test_a_whole_placeholder_in_a_logprobs_token_is_restored():
+    r = SSERestorer(MAPPING)
+    out = r.feed(chat_chunk("x", "<<SECRET_1>>").encode()) + r.feed(b"")
+    assert logprobs_tokens(out) == [KEY]
+
+
+def test_a_placeholder_split_across_chunks_is_still_restored_in_the_content():
+    r = SSERestorer(MAPPING)
+    out = (r.feed(chat_chunk("use <<SEC", "<").encode()) + r.feed(chat_chunk("RET_1>> ok", "").encode())
+           + r.feed(b""))
+    assert "".join(texts(out)) == f"use {KEY} ok"
+
+
 def test_whole_placeholder_in_one_event():
     r = SSERestorer(MAPPING)
     out = r.feed(anthropic_event("use <<SECRET_1>> now").encode()) + r.feed(b"")
@@ -160,6 +354,19 @@ def test_lists_in_payload_are_walked():
     payload = {"candidates": [{"content": {"parts": [{"text": "<<SECRET_1>>"}]}}]}
     out = r.feed(f"data: {json.dumps(payload)}\n\n".encode()) + r.feed(b"")
     assert json.loads(out.decode()[5:].strip())["candidates"][0]["content"]["parts"][0]["text"] == KEY
+
+
+def candidate_chunk(index: int, text: str) -> str:
+    payload = {"candidates": [{"index": index, "content": {"parts": [{"text": text}]}}]}
+    return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+
+
+def test_a_hold_follows_the_index_of_a_list_entry_in_any_payload():
+    r = SSERestorer(MAPPING)
+    out = (r.feed(candidate_chunk(0, "a<").encode()) + r.feed(candidate_chunk(1, "b").encode())
+           + r.feed(candidate_chunk(0, "x").encode()) + r.feed(b""))
+    found = [json.loads(block[5:])["candidates"][0] for block in out.decode().split("\n\n") if block]
+    assert [(c["index"], c["content"]["parts"][0]["text"]) for c in found] == [(0, "a"), (1, "b"), (0, "<x")]
 
 
 def test_stream_never_yields_an_empty_chunk():

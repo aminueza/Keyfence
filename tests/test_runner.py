@@ -1373,6 +1373,72 @@ def test_run_stops_the_proxy_when_sigterm_or_sighup_stops_it(
     assert not env_dir.exists() or list(env_dir.iterdir()) == []
 
 
+class SignalFromAFinalizer:
+    def __init__(self, signal_number):
+        self.signal_number = signal_number
+
+    def __del__(self):
+        os.kill(os.getpid(), self.signal_number)
+        for _ in range(10000):
+            pass
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX signals")
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnraisableExceptionWarning")
+@pytest.mark.parametrize(("signal_name", "expected"), [("SIGTERM", 143), ("SIGHUP", 129)])
+def test_run_stops_when_the_termination_signal_is_lost_inside_a_finalizer(
+        home, monkeypatch, tmp_path, signal_name, expected):
+    signal_number = getattr(signal, signal_name)
+    ca = tmp_path / "ca.pem"
+    ca.write_text(CA_PEM)
+    proxy = FakeProxy()
+    started = []
+
+    def start(*_args, **_kwargs):
+        SignalFromAFinalizer(signal_number)
+        return proxy
+
+    monkeypatch.setattr(runner, "start_proxy", start)
+    monkeypatch.setattr(runner.subprocess, "call", lambda command, env: started.append(command) or 0)
+    previous = signal.signal(signal_number, lambda signum, frame: None)
+    try:
+        assert runner.run([sys.executable], 8899, ca_cert=ca, timeout=1) == expected
+    finally:
+        signal.signal(signal_number, previous)
+    assert started == []
+    assert proxy.terminated
+
+
+def test_probe_closes_the_response_itself(monkeypatch):
+    closed = []
+
+    class Response:
+        status = 200
+
+        def read(self):
+            return b'{"keyfence": "x"}'
+
+        def close(self):
+            closed.append("response")
+
+    class Connection:
+        def __init__(self, host, port, timeout):
+            pass
+
+        def request(self, *args, **kwargs):
+            pass
+
+        def getresponse(self):
+            return Response()
+
+        def close(self):
+            closed.append("connection")
+
+    monkeypatch.setattr(runner.http.client, "HTTPConnection", Connection)
+    assert runner.probe(8899) == {"keyfence": "x"}
+    assert closed == ["response", "connection"]
+
+
 @pytest.mark.skipif(os.name != "posix", reason="POSIX signals")
 def test_run_restores_the_termination_handlers_it_installed(home, monkeypatch, tmp_path):
     ca = _wire_fake_proxy(monkeypatch, tmp_path)
@@ -1519,3 +1585,15 @@ def test_run_with_a_record_path_that_is_a_directory_says_so_and_leaves_no_vault(
     env_dir = runner.DEFAULT_DIR / "env"
     assert not env_dir.exists() or list(env_dir.iterdir()) == []
     assert "cmd" not in seen, "the proxy was started for a record path that cannot be written"
+
+
+def test_build_env_vault_records_the_shape_of_a_value_that_holds_a_space(home):
+    phrase = "correct" + " horse battery"
+    built = runner.build_env_vault({"APP_PASSPHRASE": phrase, "GITHUB_TOKEN": "ghp_" + "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789"})
+    try:
+        env_vault = Vault(path=built.path)
+        assert env_vault.count() == 2 and env_vault.contains(phrase)
+        assert env_vault.shapes == [(7, 21, 7)]
+        assert json.loads(built.path.read_text())["shapes"] == [[7, 21, 7]]
+    finally:
+        built.remove_files()

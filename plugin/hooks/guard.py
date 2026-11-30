@@ -49,20 +49,38 @@ _NAMED_DUMP = re.compile(
     _START + r"(?:printenv\s+" + _SECRET_VAR + r"\b|(?:echo|printf)\b[^;&|\n]*\$\{?" + _SECRET_VAR + r"\b)|"
     r"/proc/(?:self|\d+)/environ", re.IGNORECASE | re.MULTILINE)
 _HERESTRING_DUMP = re.compile(r"<<<(?!<)[^;&|\n]*\$\{?" + _SECRET_VAR + r"\b", re.IGNORECASE)
+_OPTION_LIMIT = 32
+_SEGMENT_SCAN_LIMIT = 500
+_OPTION = r"\s+-[^\s=;&|]+(?:=[^\s;&|]*|\s+[^-\s;&|][^\s;&|]*)?"
+_O = r"(?:%s){0,%d}" % (_OPTION, _OPTION_LIMIT)
+_KUBECTL_SECRET = r"(?<!\S)(?:[\w.-]+,)*secrets?(?:/\S*)?(?:,[\w.-]+)*(?!\S)"
+_KUBECTL_SECRET_TYPE = r"(?<!\S)(?:[\w.-]+,)*secrets?/\S*(?!\S)"
+_KUBECTL_DATA_FORMAT = (r"(?:(?:-o|--output)[\s=]*[\"']?"
+                        r"(?:yaml|kyaml|json|jsonpath|go-template|custom-columns|template)|--template\b)")
+_KUBECTL_GET_SECRET = (rf"(?:{_O}\s+get\b{_O}\s+{_KUBECTL_SECRET}"
+                       rf"|(?=[^;&|\n]{{0,{_SEGMENT_SCAN_LIMIT}}}\sget\b)(?=[^;&|\n<>]{{0,{_SEGMENT_SCAN_LIMIT}}}{_KUBECTL_SECRET_TYPE}))")
 _SECRET_COMMANDS = re.compile(
     _START + r"(?P<cmd>"
-    r"aws\s+secretsmanager\s+get-secret-value|aws\s+ssm\s+get-parameters?\b.*--with-decryption|"
-    r"aws\s+configure\s+(?:get\s+\S*(?:secret|token|key)|export-credentials)|"
-    r"aws\s+sts\s+(?:get-session-token|get-federation-token|assume-role\S*)|aws\s+ecr\s+get-login-password|"
-    r"op\s+read|op\s+item\s+get\b(?=.*(?:--reveal|--format[= ]json|--fields))|"
-    r"vault\s+(?:kv\s+get|read)|doppler\s+secrets(?:\s+(?:download|get)\b|(?![^;&|\n]*--only-names))|"
-    r"kubectl\s+get\s+secrets?\b(?=.*(?:-o|--output)[\s=]*(?:yaml|json|jsonpath|go-template|custom-columns))|"
-    r"kubectl\s+config\s+view\b(?=.*--raw)|"
-    r"gcloud\s+secrets\s+versions\s+access|gcloud\s+auth\s+(?:application-default\s+)?print-(?:access|identity)-token|"
-    r"az\s+keyvault\s+secret\s+show|az\s+account\s+get-access-token|"
-    r"gh\s+auth\s+(?:token|status\b(?=.*--show-token))|heroku\s+config(?::get)?|infisical\s+(?:secrets|export)|"
-    r"bw\s+(?:get|list\s+items)"
+    rf"aws{_O}\s+secretsmanager\s+get-secret-value|aws{_O}\s+ssm\s+get-parameters?\b.*--with-decryption|"
+    rf"aws{_O}\s+configure\s+(?:get\s+\S*(?:secret|token|key)|export-credentials)|"
+    rf"aws{_O}\s+sts\s+(?:get-session-token|get-federation-token|assume-role\S*)|aws{_O}\s+ecr\s+get-login-password|"
+    rf"op{_O}\s+read|op(?=[^\n]{{0,{_SEGMENT_SCAN_LIMIT}}}(?:--reveal|--format[= ]json|--fields)){_O}\s+item\s+get\b|"
+    rf"vault{_O}\s+(?:kv\s+get|read)|doppler{_O}\s+secrets(?:\s+(?:download|get)\b|(?![^;&|\n]*--only-names))|"
+    rf"kubectl(?=[^\n]{{0,{_SEGMENT_SCAN_LIMIT}}}{_KUBECTL_DATA_FORMAT}){_KUBECTL_GET_SECRET}|"
+    rf"kubectl{_O}\s+config\s+view\b(?=.*--raw)|"
+    rf"gcloud{_O}\s+secrets\s+versions\s+access|"
+    rf"gcloud{_O}\s+auth\s+(?:application-default\s+)?print-(?:access|identity)-token|"
+    rf"az{_O}\s+keyvault\s+secret\s+show|az{_O}\s+account\s+get-access-token|"
+    rf"gh{_O}\s+auth\s+(?:token|status\b(?=.*--show-token))|heroku{_O}\s+config(?::get)?|"
+    rf"infisical{_O}\s+(?:secrets|export)|bw{_O}\s+(?:get|list\s+items)"
     r")\b", re.IGNORECASE | re.MULTILINE)
+_LONG_LINE = rf"(?=[^\n]{{{_SEGMENT_SCAN_LIMIT + 1}}})"
+_UNCHECKED_COMMANDS = re.compile(
+    _START + r"(?P<cmd>"
+    rf"(?:aws|op|vault|doppler|kubectl|gcloud|az|gh|heroku|infisical|bw|kubectl{_O}\s+get)"
+    rf"(?=(?:{_OPTION}){{{_OPTION_LIMIT + 1}}})|"
+    rf"op{_LONG_LINE}(?={_O}\s+item\s+get\b)|kubectl{_LONG_LINE}(?={_KUBECTL_GET_SECRET})"
+    r")", re.IGNORECASE | re.MULTILINE)
 HOOK_COMMAND = "keyfence hook claude-code"
 HOOK_ARGS = ["hook", "claude-code"]
 HOOK_MATCHER = "Read|Edit|Write|MultiEdit|NotebookEdit|Grep|Bash|PowerShell"
@@ -150,16 +168,19 @@ def _is_keyfence_executable(path: str) -> bool:
     if len(path) >= 2 and path[0] == path[-1] and path[0] in "\"'":
         path = path[1:-1]
     name = PurePosixPath(path.replace("\\", "/")).name.lower()
-    return name.removesuffix(".exe") == "keyfence"
+    return name in ("keyfence", "keyfence.exe", "keyfence.bat", "keyfence.cmd", "keyfence.com")
 
 
-def _is_our_hook(hook: dict) -> bool:
+def _is_our_hook(hook: dict, fields: dict | None = None) -> bool:
     command = str(hook.get("command", ""))
     if command == HOOK_COMMAND:
         return True
     args = hook.get("args")
-    if isinstance(args, list) and [str(a) for a in args] == HOOK_ARGS:
+    if fields and command == fields["command"] and args == fields.get("args"):
         return True
+    if isinstance(args, list) and [str(a) for a in args] == HOOK_ARGS:
+        if not command or _is_keyfence_executable(command):
+            return True
     head, _, tail = command.rpartition(" hook claude-code")
     return bool(head) and not tail.strip() and _is_keyfence_executable(head)
 
@@ -168,18 +189,19 @@ def _names_our_hook(hook: dict) -> bool:
     command = str(hook.get("command", ""))
     args = hook.get("args")
     if isinstance(args, list) and [str(a) for a in args] == HOOK_ARGS:
-        return True
+        if not command or "keyfence" in PurePosixPath(command.replace("\\", "/")).name.lower():
+            return True
     if command == HOOK_COMMAND:
         return True
     head, _, tail = command.rpartition(" hook claude-code")
-    return bool(head) and not tail.strip() and "keyfence" in PurePosixPath(head.replace("\\", "/")).name
+    return bool(head) and not tail.strip() and "keyfence" in PurePosixPath(head.replace("\\", "/")).name.lower()
 
 
 def _sync_command(entries: list, fields: dict) -> bool:
     fixed = False
     for entry in entries:
         for hook in _entry_hooks(entry):
-            if not _is_our_hook(hook):
+            if not _is_our_hook(hook, fields):
                 continue
             if hook.get("command") != fields["command"]:
                 hook["command"] = fields["command"]
@@ -196,15 +218,15 @@ def _sync_command(entries: list, fields: dict) -> bool:
     return fixed
 
 
-def _only_ours(entry) -> bool:
+def _only_ours(entry, fields: dict | None = None) -> bool:
     nested = _entry_hooks(entry)
-    return bool(nested) and all(_is_our_hook(hook) for hook in nested)
+    return bool(nested) and all(_is_our_hook(hook, fields) for hook in nested)
 
 
-def _sync_matcher(entries: list) -> bool:
+def _sync_matcher(entries: list, fields: dict | None = None) -> bool:
     fixed = False
     for entry in entries:
-        if _only_ours(entry) and entry.get("matcher") != HOOK_MATCHER:
+        if _only_ours(entry, fields) and entry.get("matcher") != HOOK_MATCHER:
             entry["matcher"] = HOOK_MATCHER
             fixed = True
     return fixed
@@ -397,6 +419,11 @@ def refusal_for_command(command: str) -> str | None:
     m = _SECRET_COMMANDS.search(command)
     if m:
         return f"`{m.group('cmd')}` prints secret values"
+    m = _UNCHECKED_COMMANDS.search(command)
+    if m:
+        return (f"this `{m.group('cmd')}` command has more options or characters than keyfence reads "
+                f"({_OPTION_LIMIT} options, {_SEGMENT_SCAN_LIMIT} characters), so it cannot tell whether "
+                "the command prints secret values")
     return None
 
 
@@ -482,15 +509,15 @@ def _entry_hooks(entry) -> list:
     return [hook for hook in nested if isinstance(hook, dict)] if isinstance(nested, list) else []
 
 
-def _is_ours(entry) -> bool:
-    return any(_is_our_hook(h) for h in _entry_hooks(entry))
+def _is_ours(entry, fields: dict | None = None) -> bool:
+    return any(_is_our_hook(h, fields) for h in _entry_hooks(entry))
 
 
 def _names_our_entry(entry) -> bool:
     return any(_names_our_hook(h) for h in _entry_hooks(entry))
 
 
-def _remove_our_hooks(entries: list) -> tuple[list, bool]:
+def _remove_our_hooks(entries: list, fields: dict | None = None) -> tuple[list, bool]:
     kept = []
     removed = False
     for entry in entries:
@@ -498,7 +525,7 @@ def _remove_our_hooks(entries: list) -> tuple[list, bool]:
         if not isinstance(nested, list):
             kept.append(entry)
             continue
-        remaining = [hook for hook in nested if not (isinstance(hook, dict) and _is_our_hook(hook))]
+        remaining = [hook for hook in nested if not (isinstance(hook, dict) and _is_our_hook(hook, fields))]
         if len(remaining) == len(nested):
             kept.append(entry)
             continue
@@ -564,16 +591,16 @@ def install(path: Path, command: str | None = None) -> bool:
     prompt = data.setdefault("hooks", {}).setdefault("UserPromptSubmit", [])
     deny = data.setdefault("permissions", {}).setdefault("deny", [])
     changed = False
-    if not any(_only_ours(e) for e in pre):
-        pre[:] = _remove_our_hooks(pre)[0]
+    if not any(_only_ours(e, fields) for e in pre):
+        pre[:] = _remove_our_hooks(pre, fields)[0]
         pre.append({
             "matcher": HOOK_MATCHER,
             "hooks": [{"type": "command", **fields, "timeout": 10, "onFailure": "block"}],
         })
         changed = True
-    elif _sync_command(pre, fields) | _sync_matcher(pre):
+    elif _sync_command(pre, fields) | _sync_matcher(pre, fields):
         changed = True
-    if not any(_is_ours(e) for e in prompt):
+    if not any(_is_ours(e, fields) for e in prompt):
         prompt.append({
             "hooks": [{"type": "command", **fields, "timeout": 10, "onFailure": "block"}],
         })

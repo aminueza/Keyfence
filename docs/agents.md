@@ -262,4 +262,4 @@ asynchronous version with `spawn` is the extension template in
    `tests/test_doctor.py` and the new `--list` lines to `tests/test_cli.py`.
 5. Docs. A section in [setup.md](setup.md#blocking-secret-files-in-your-agent),
    a table on this page, the README's Documentation list and a
-   CHANGELOG entry.
+   changelog entry in `changelog.d/`.

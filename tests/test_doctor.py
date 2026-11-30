@@ -340,6 +340,18 @@ def test_hook_check(home, tmp_path, monkeypatch):
     assert doctor.check_hook(tmp_path / "proj").status == doctor.WARN
 
 
+def test_hook_check_names_an_exec_form_hook_without_a_command_without_a_double_space(home, tmp_path, monkeypatch):
+    monkeypatch.setattr(doctor.hooks.Path, "home", classmethod(lambda cls: tmp_path))
+    project = tmp_path / "proj" / ".claude"
+    project.mkdir(parents=True)
+    (project / "settings.json").write_text(json.dumps({"hooks": {"PreToolUse": [
+        {"matcher": "Read", "hooks": [{"type": "command", "command": "", "args": ["hook", "claude-code"]}]}]}}))
+    check = doctor.check_hook(tmp_path / "proj")
+    assert check.status == doctor.FAIL
+    assert "calls hook claude-code," in check.detail
+    assert "  " not in check.detail
+
+
 @pytest.mark.parametrize("verdict", [(doctor.OK, ""), (doctor.WARN, "claude is not on PATH")])
 def test_hook_check_warns_when_the_installed_matcher_leaves_out_a_tool(home, tmp_path, monkeypatch, verdict):
     monkeypatch.setattr(doctor.hooks.Path, "home", classmethod(lambda cls: tmp_path))
@@ -395,6 +407,76 @@ def test_hook_check_accepts_a_matcher_that_covers_every_checked_tool(home, tmp_p
         entry["matcher"] = matcher
     (project / "settings.json").write_text(json.dumps({"hooks": {"PreToolUse": [entry]}}))
     assert doctor.check_hook(tmp_path / "proj").status == doctor.OK
+
+
+def test_hook_check_fails_on_a_broken_keyfence_entry_after_a_healthy_one(home, tmp_path, monkeypatch):
+    monkeypatch.setattr(doctor.hooks.Path, "home", classmethod(lambda cls: tmp_path))
+    monkeypatch.setattr(doctor, "claude_verdicts", lambda paths, cwd: {path: (doctor.OK, "") for path in paths})
+    project = tmp_path / "proj" / ".claude"
+    project.mkdir(parents=True)
+    binary = tmp_path / "bin" / "keyfence"
+    binary.parent.mkdir()
+    binary.write_text("")
+    binary.chmod(0o755)
+    healthy = {"type": "command", "command": str(binary), "args": ["hook", "claude-code"], "onFailure": "block"}
+    broken = {"type": "command", "command": str(tmp_path / "gone" / "keyfence"),
+              "args": ["hook", "claude-code"], "onFailure": "block"}
+    (project / "settings.json").write_text(json.dumps({"hooks": {"PreToolUse": [
+        {"matcher": doctor.hooks.HOOK_MATCHER, "hooks": [healthy]},
+        {"matcher": doctor.hooks.HOOK_MATCHER, "hooks": [broken]}]}}))
+    check = doctor.check_hook(tmp_path / "proj")
+    assert check.status == doctor.FAIL
+    assert f"{tmp_path / 'gone' / 'keyfence'} hook claude-code" in check.detail
+
+
+def test_hook_check_stays_ok_with_two_healthy_keyfence_entries(home, tmp_path, monkeypatch):
+    monkeypatch.setattr(doctor.hooks.Path, "home", classmethod(lambda cls: tmp_path))
+    monkeypatch.setattr(doctor, "claude_verdicts", lambda paths, cwd: {path: (doctor.OK, "") for path in paths})
+    project = tmp_path / "proj" / ".claude"
+    project.mkdir(parents=True)
+    binary = tmp_path / "bin" / "keyfence"
+    binary.parent.mkdir()
+    binary.write_text("")
+    binary.chmod(0o755)
+    ours = {"type": "command", "command": str(binary), "args": ["hook", "claude-code"], "onFailure": "block"}
+    (project / "settings.json").write_text(json.dumps({"hooks": {"PreToolUse": [
+        {"matcher": doctor.hooks.HOOK_MATCHER, "hooks": [ours]},
+        {"matcher": doctor.hooks.HOOK_MATCHER, "hooks": [dict(ours)]}]}}))
+    assert doctor.check_hook(tmp_path / "proj").status == doctor.OK
+
+
+def test_prompt_hook_check_fails_on_a_broken_keyfence_entry_after_a_healthy_one(home, tmp_path, monkeypatch):
+    monkeypatch.setattr(doctor.hooks.Path, "home", classmethod(lambda cls: tmp_path))
+    monkeypatch.setattr(doctor, "claude_verdicts", lambda paths, cwd: {path: (doctor.OK, "") for path in paths})
+    project = tmp_path / "proj" / ".claude"
+    project.mkdir(parents=True)
+    binary = tmp_path / "bin" / "keyfence"
+    binary.parent.mkdir()
+    binary.write_text("")
+    binary.chmod(0o755)
+    healthy = {"type": "command", "command": str(binary), "args": ["hook", "claude-code"], "onFailure": "block"}
+    broken = {"type": "command", "command": str(tmp_path / "gone" / "keyfence"),
+              "args": ["hook", "claude-code"], "onFailure": "block"}
+    (project / "settings.json").write_text(json.dumps({"hooks": {"UserPromptSubmit": [
+        {"hooks": [healthy]}, {"hooks": [broken]}]}}))
+    check = doctor.check_prompt_hook(tmp_path / "proj")
+    assert check.status == doctor.FAIL
+    assert f"{tmp_path / 'gone' / 'keyfence'} hook claude-code" in check.detail
+    (project / "settings.json").write_text(json.dumps({"hooks": {"UserPromptSubmit": [
+        {"hooks": [healthy]}, {"hooks": [dict(healthy, command=str(binary), onFailure=None)]}]}}))
+    assert doctor.check_prompt_hook(tmp_path / "proj").status == doctor.WARN
+
+
+def test_keyfence_hook_returns_the_first_keyfence_entry(home, tmp_path):
+    project = tmp_path / "proj" / ".claude"
+    project.mkdir(parents=True)
+    first = {"type": "command", "command": "keyfence-first", "args": ["hook", "claude-code"]}
+    second = {"type": "command", "command": "keyfence-second", "args": ["hook", "claude-code"]}
+    (project / "settings.json").write_text(json.dumps({"hooks": {"PreToolUse": [
+        {"matcher": "Read", "hooks": [first]}, {"matcher": "Read", "hooks": [second]}]}}))
+    assert doctor.keyfence_hook(project / "settings.json", "PreToolUse")["command"] == "keyfence-first"
+    assert [h["command"] for h in doctor.keyfence_hooks(project / "settings.json", "PreToolUse")] == \
+        ["keyfence-first", "keyfence-second"]
 
 
 def test_prompt_hook_check(home, tmp_path, monkeypatch):
@@ -515,6 +597,59 @@ def test_keyfence_hook_in_exec_form_with_an_empty_command_is_the_one_checked(hom
     assert doctor.keyfence_hook(path, "PreToolUse") == own
     result = doctor.check_hook(tmp_path / "proj")
     assert result.status == doctor.FAIL and "agentlog" not in result.detail
+
+
+@pytest.mark.parametrize("event, check", [("PreToolUse", "check_hook"), ("UserPromptSubmit", "check_prompt_hook")])
+@pytest.mark.parametrize("keyfence_present, foreign_present, expected", [
+    (True, False, "ok"), (False, True, "fail"),
+])
+def test_hook_checks_look_at_keyfence_hook_behind_another_programs_exec_form_hook(home, tmp_path, monkeypatch, event, check,
+                                                                                 keyfence_present, foreign_present, expected):
+    monkeypatch.setattr(doctor.hooks.Path, "home", classmethod(lambda cls: tmp_path))
+    project = tmp_path / "proj" / ".claude"
+    project.mkdir(parents=True)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    keyfence = bin_dir / "keyfence"
+    agentlog = bin_dir / "agentlog"
+    for path, present in ((keyfence, keyfence_present), (agentlog, foreign_present)):
+        if present:
+            path.write_text("")
+            path.chmod(0o755)
+    own = {"type": "command", "command": str(keyfence), "args": ["hook", "claude-code"], "timeout": 10, "onFailure": "block"}
+    foreign = {"type": "command", "command": str(agentlog), "args": ["hook", "claude-code"]}
+    entry = {"hooks": [foreign, own]}
+    if event == "PreToolUse":
+        entry["matcher"] = doctor.hooks.HOOK_MATCHER
+    (project / "settings.json").write_text(json.dumps({"hooks": {event: [entry]}}))
+    assert doctor.keyfence_hook(project / "settings.json", event) == own
+    result = getattr(doctor, check)(tmp_path / "proj")
+    assert result.status == expected
+    if expected == "fail":
+        assert str(keyfence) in result.detail and "agentlog" not in result.detail
+
+
+@pytest.mark.parametrize("foreign_present", [True, False])
+def test_doctor_does_not_take_another_programs_exec_form_hook_for_keyfence(home, tmp_path, monkeypatch, foreign_present):
+    monkeypatch.setattr(doctor.hooks.Path, "home", classmethod(lambda cls: tmp_path))
+    monkeypatch.setattr(doctor, "claude_doctor", lambda cwd=None: pytest.fail("claude doctor ran"))
+    project = tmp_path / "proj" / ".claude"
+    project.mkdir(parents=True)
+    agentlog = tmp_path / "agentlog"
+    if foreign_present:
+        agentlog.write_text("")
+        agentlog.chmod(0o755)
+    foreign = {"type": "command", "command": str(agentlog), "args": ["hook", "claude-code"]}
+    path = project / "settings.json"
+    path.write_text(json.dumps({"hooks": {
+        "PreToolUse": [{"matcher": "Bash", "hooks": [foreign]}], "UserPromptSubmit": [{"hooks": [foreign]}]}}))
+    assert not doctor.hook_installed(path) and not doctor.prompt_hook_installed(path)
+    assert doctor.keyfence_hook(path, "PreToolUse") is None and doctor.keyfence_hook(path, "UserPromptSubmit") is None
+    assert doctor.keyfence_matchers(path) == []
+    assert not any(installed for _, _, installed in doctor.installed_scopes("claude-code", tmp_path / "proj"))
+    assert not any(installed for _, _, installed in doctor.prompt_hook_scopes("claude-code", tmp_path / "proj"))
+    for result in (doctor.check_hook(tmp_path / "proj"), doctor.check_prompt_hook(tmp_path / "proj")):
+        assert result.status == doctor.INFO and result.detail.startswith("not installed")
 
 
 def test_prompt_hook_check_parses_quoted_commands_like_a_shell(home, tmp_path, monkeypatch):

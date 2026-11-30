@@ -80,12 +80,15 @@ def _line_anchored(pattern: re.Pattern) -> re.Pattern | LineAnchoredPattern:
     return LineAnchoredPattern(pattern, re.compile(rf"\b{found[1]}\b", pattern.flags))
 
 
+_COMPILE_ERRORS = (re.error, OverflowError, RecursionError)
+
+
 def _compile_many(regexes: list[str]) -> tuple[re.Pattern, ...]:
     compiled = []
     for regex in regexes:
         try:
             compiled.append(compile_regex(regex))
-        except re.error:
+        except _COMPILE_ERRORS:
             continue
     return tuple(compiled)
 
@@ -95,7 +98,7 @@ def _rule_from_gitleaks(raw: dict) -> Rule | None:
         return None
     try:
         pattern = compile_regex(raw["regex"])
-    except re.error:
+    except _COMPILE_ERRORS:
         return None
     ignore_regexes: list[str] = []
     stopwords: list[str] = []
@@ -108,7 +111,10 @@ def _rule_from_gitleaks(raw: dict) -> Rule | None:
     if secret_group:
         trimmed = _IDENTIFIER_PREFIX.sub(r"\1\2", raw["regex"], count=1)
         if trimmed != raw["regex"]:
-            pattern = compile_regex(trimmed)
+            try:
+                pattern = compile_regex(trimmed)
+            except _COMPILE_ERRORS:
+                return None
     return Rule(
         name=raw["id"],
         pattern=_line_anchored(pattern),
@@ -163,12 +169,7 @@ def _check_shape(data: dict) -> list[dict]:
     return rules
 
 
-def load_rules(path: str | Path | None = None,
-               disabled: Iterable[str] = DEFAULT_DISABLED) -> list[Rule]:
-    source = Path(path) if path else BUNDLED_RULES
-    skip = set(disabled)
-    with source.open("rb") as fh:
-        data = tomllib.load(fh)
+def _rules_from(data: dict, skip: set[str]) -> list[Rule]:
     rules = []
     for raw in _check_shape(data):
         if raw.get("id") in skip:
@@ -176,4 +177,30 @@ def load_rules(path: str | Path | None = None,
         rule = _rule_from_gitleaks(raw)
         if rule is not None:
             rules.append(rule)
+    return rules
+
+
+def load_rules(path: str | Path | None = None,
+               disabled: Iterable[str] = DEFAULT_DISABLED) -> list[Rule]:
+    source = Path(path) if path else BUNDLED_RULES
+    skip = set(disabled)
+    with source.open("rb") as fh:
+        data = tomllib.load(fh)
+    extend = data.get("extend", {})
+    if not isinstance(extend, dict):
+        raise ValueError("`extend` must be a table")
+    if "path" in extend:
+        raise ValueError("`extend.path` is not supported; set scan.gitleaks_rules to that file instead")
+    use_default = extend.get("useDefault", False)
+    if not isinstance(use_default, bool):
+        raise ValueError("`extend.useDefault` must be a boolean")
+    disabled_rules = extend.get("disabledRules", [])
+    if not _is_string_list(disabled_rules):
+        raise ValueError("`extend.disabledRules` must be a list of strings")
+    rules = _rules_from(data, skip)
+    if use_default and source != BUNDLED_RULES:
+        with BUNDLED_RULES.open("rb") as fh:
+            merged = {rule.name: rule for rule in _rules_from(tomllib.load(fh), skip | set(disabled_rules))}
+        merged.update({rule.name: rule for rule in rules})
+        rules = list(merged.values())
     return rules

@@ -282,6 +282,17 @@ def test_notice_follows_the_configured_mode(guard, mode, promise):
     assert promise in json.loads(flow.request.get_text())["system"]
 
 
+def test_notice_takes_its_shape_from_the_request_path(guard):
+    kf = guard("redact")
+    body = json.dumps({"messages": [{"role": "user", "content": [{"text": f"key {KEY}"}]}]}).encode()
+    flow = make_flow(body=body, host="bedrock-runtime.us-east-1.amazonaws.com", path=b"/model/x/converse")
+    flow.request.headers["authorization"] = "Bearer abc"
+    kf.request(flow)
+    out = json.loads(flow.request.get_text())
+    assert out["system"][0]["text"].startswith("Note from keyfence")
+    assert "[REDACTED:github-token]" in out["messages"][0]["content"][0]["text"]
+
+
 def test_notice_can_be_disabled(guard):
     kf = guard("redact", "notice: false\n")
     body = json.dumps({"system": "sys", "messages": [{"role": "user", "content": f"key {KEY}"}]}).encode()
@@ -1182,3 +1193,88 @@ def test_running_turns_stream_large_bodies_off(guard, caplog):
         kf.running()
         assert tctx.options.stream_large_bodies is None
         assert "stream_large_bodies was" not in caplog.text
+
+
+SEPARATED_VAULT_SECRETS = {
+    "double quote": "aB3" + '"xK9qLmN2',
+    "backslash": "aB3" + "\\xK9qLmN2",
+    "punctuation": "Pa" + ";ss,w0rd(x)9",
+    "space": "correct" + " horse battery",
+    "tab": "correct" + "\thorse\tbattery",
+    "quoted": '"aB3 xK9' + 'qLmN2"',
+}
+
+
+@pytest.mark.parametrize("secret", SEPARATED_VAULT_SECRETS.values(), ids=SEPARATED_VAULT_SECRETS)
+def test_redact_cuts_a_vault_secret_that_holds_separators_out_of_a_json_body(guard, secret):
+    Vault().add(secret)
+    kf = guard("redact", "notice: false\n")
+    for template in ["my password is {S} ok", "mysql -u root -p{S} db", "user,{S},host", "{S}", "the value '{S}' is set"]:
+        flow = make_flow(body=json.dumps({"messages": [{"role": "user", "content": template.format(S=secret)}]}).encode())
+        kf.request(flow)
+        sent = flow.request.get_text()
+        assert json.loads(sent)["messages"][0]["content"] == template.format(S="[REDACTED:vault]"), template
+        assert all(part not in sent for part in re.findall(r"[A-Za-z0-9]{3,}", secret))
+        assert flow.response is None and kf.stats["errors"] == 0
+    assert kf.stats["findings"] == 5
+
+
+def test_placeholder_restores_a_vault_secret_that_holds_a_quote_a_backslash_and_a_space(guard):
+    secret = "aB3" + '"xK9\\qLmN2 end'
+    Vault().add(secret)
+    kf = guard("placeholder")
+    flow = make_flow(body=json.dumps({"content": f"my password is {secret} ok"}).encode())
+    kf.request(flow)
+    token = next(iter(flow.metadata[MAPPING_KEY]))
+    assert json.loads(flow.request.get_text())["content"] == f"my password is {token} ok"
+    flow.response = tutils.tresp(headers=http.Headers([(b"content-type", b"application/json")]),
+                                 content=json.dumps({"text": f"use {token} now"}).encode())
+    kf.response(flow)
+    assert json.loads(flow.response.get_text())["text"] == f"use {secret} now"
+
+
+def test_a_websocket_frame_with_a_vault_secret_that_holds_a_space_is_redacted(guard):
+    secret = "correct" + " horse battery"
+    Vault().add(secret)
+    kf = guard("redact")
+    message = send_frame(kf, make_ws_flow(), json.dumps({"text": f"my password is {secret} ok"}))
+    assert not message.dropped
+    assert json.loads(message.text)["text"] == "my password is [REDACTED:vault] ok"
+
+
+def test_a_canary_that_holds_a_space_trips_in_running_text(guard, home, caplog):
+    canary = "canary" + " value 0123456789"
+    Vault().add_canary(canary, "/work/.env")
+    kf = guard("redact")
+    flow = make_flow(body=f"the tool printed {canary} again".encode())
+    with caplog.at_level("WARNING", logger="keyfence"):
+        kf.request(flow)
+    assert "CANARY tripped" in caplog.text and "/work/.env" in caplog.text
+    assert flow.request.get_text() == "the tool printed [REDACTED:canary] again"
+
+
+def test_an_exec_environment_secret_that_holds_a_space_is_redacted_in_running_text(guard, home, monkeypatch):
+    from keyfence.runner import build_env_vault
+    phrase = "correct" + " horse battery"
+    env_vault = build_env_vault({"APP_PASSPHRASE": phrase, "HOME": "/x"})
+    monkeypatch.setenv(ENV_VAULT_VAR, str(env_vault.path))
+    kf = guard("redact")
+    assert kf.vault.shapes == [(7, 21, 7)]
+    Vault().add("added-during" + "-the-session-1")
+    os.utime(home / "vault.json", (1, 1))
+    flow = make_flow(body=f"the phrase {phrase} was printed\nAPP_PASSPHRASE={phrase}\nTERM=xterm".encode())
+    kf.request(flow)
+    assert flow.request.get_text() == "the phrase [REDACTED:vault] was printed\nAPP_PASSPHRASE=[REDACTED:vault]\nTERM=xterm"
+
+
+def test_a_secret_that_spans_the_quotes_of_the_json_itself_is_refused_not_sent(guard):
+    secret = '{"user": "admin", "pass' + 'word": "hunter2 secret"}'
+    Vault().add(secret)
+    kf = guard("redact")
+    flow = make_flow(body=('{"input": ' + secret + "}").encode())
+    kf.request(flow)
+    assert flow.response is not None and flow.response.status_code == 403
+    inside = make_flow(body=json.dumps({"content": f"cat creds.json\n{secret}\n"}).encode())
+    kf.request(inside)
+    assert inside.response is None
+    assert json.loads(inside.request.get_text())["content"] == "cat creds.json\n[REDACTED:vault]\n"

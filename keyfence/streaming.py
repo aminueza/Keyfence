@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import codecs
 import json
+from collections import Counter
 from typing import Any
 
 from .detectors import string_value_spans, string_key_spans
@@ -77,14 +78,31 @@ def partial_suffix(text: str, tokens: tuple[str, ...], max_len: int) -> str:
     return ""
 
 
-def _map_strings(obj, fn, path: JsonPath = ()):
+def _hold_keys(items: list) -> list:
+    indexes = [item.get("index") if isinstance(item, dict) else None for item in items]
+    indexes = [index if type(index) is int else None for index in indexes]
+    counts = Counter(indexes)
+    return [position if index is None or counts[index] > 1 else ("index", index)
+            for position, index in enumerate(indexes)]
+
+
+def _map_strings(obj, fn, path: JsonPath = (), hold_path: JsonPath = ()):
     if isinstance(obj, str):
-        return fn(path, obj)
+        return fn(path, hold_path, obj)
     if isinstance(obj, list):
-        return [_map_strings(v, fn, path + (i,)) for i, v in enumerate(obj)]
+        keys = _hold_keys(obj)
+        return [_map_strings(v, fn, path + (i,), hold_path + (keys[i],)) for i, v in enumerate(obj)]
     if isinstance(obj, dict):
-        return {k: _map_strings(v, fn, path + (k,)) for k, v in obj.items()}
+        return {k: _map_strings(v, fn, path + (k,), hold_path + (k,)) for k, v in obj.items()}
     return obj
+
+
+def _choice_index(obj, path: JsonPath):
+    if not isinstance(obj, dict) or path[:1] != ("choices",) or len(path) < 2:
+        return None
+    choice = obj["choices"][path[1]]
+    index = choice.get("index") if isinstance(choice, dict) else None
+    return index if isinstance(index, int) else path[1]
 
 
 class Event:
@@ -131,7 +149,7 @@ class SSERestorer:
         self.decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
         self.pending = ""
         self.queue: list[Event] = []
-        self.held: dict[tuple, tuple[Event, str]] = {}
+        self.held: dict[tuple, tuple[Event, str, JsonPath]] = {}
 
     def feed(self, chunk: bytes) -> bytes:
         final = chunk == b""
@@ -198,12 +216,12 @@ class SSERestorer:
         complete = typed and event_type.startswith("response.") and not event_type.endswith(".delta")
         family = event_type.removesuffix(".delta").removesuffix(".done") if typed else None
 
-        def fn(path: JsonPath, s: str) -> str:
-            held_key = (path, index, family)
+        def fn(path: JsonPath, hold_path: JsonPath, s: str) -> str:
+            held_key = (hold_path, _choice_index(obj, path) if index is None else index, family)
             previous = self.held.pop(held_key, None)
             if previous is not None:
-                prev_event, partial = previous
-                prev_event.set(path, prev_event.get(path)[:-len(partial)])
+                prev_event, partial, prev_path = previous
+                prev_event.set(prev_path, prev_event.get(prev_path)[:-len(partial)])
                 s = partial + s
             json_key = path[-1] if path else None
             if json_key in NESTED_JSON_FIELDS:
@@ -213,15 +231,19 @@ class SSERestorer:
             else:
                 escape = 0
             s = restore(s, self.mapping, escape)
-            suffix = None if complete else partial_suffix(s, self.tokens, self.max_len)
+            suffix = None if complete or "logprobs" in path else partial_suffix(s, self.tokens, self.max_len)
             if suffix:
-                self.held[held_key] = (event, suffix)
+                self.held[held_key] = (event, suffix, path)
             return s
 
         new_obj = _map_strings(event.obj, fn)
         if new_obj != event.obj:
             event.obj = new_obj
             event.dirty = True
+        choices = obj.get("choices") if event_type is None and isinstance(obj, dict) else None
+        for position, choice in enumerate(choices if isinstance(choices, list) else []):
+            if isinstance(choice, dict) and choice.get("finish_reason"):
+                self._release_held(choice["index"] if isinstance(choice.get("index"), int) else position)
 
     def _drain(self) -> list[str]:
         rendered = [e.render() for e in self.queue]
