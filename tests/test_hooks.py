@@ -265,6 +265,62 @@ def test_a_word_at_the_expansion_limit_is_still_decided():
     assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": f"cat {word}"}}) is None
 
 
+def test_a_long_word_at_the_path_limit_is_refused_for_its_characters():
+    word = "x.[" + chr(0x4E00) + "-" + chr(0x4E00 + 9999) + "]" + "a" * 20000
+    with pytest.raises(hooks._ExpansionTooWide):
+        hooks._bracket_expansion_size(word)
+    start = time.perf_counter()
+    reason = hooks.decide({"tool_name": "Bash", "tool_input": {"command": "cat " + word}})
+    assert time.perf_counter() - start < 1
+    assert reason and word in reason and "character class" in reason
+
+
+def test_a_sensitive_long_word_is_refused_before_it_is_copied():
+    word = "/notes.env.md[" + chr(0x4E00) + "-" + chr(0x4E00 + 9999) + "]" + "a" * 20000
+    assert hooks._may_name_sensitive(word)
+    with pytest.raises(hooks._ExpansionTooWide):
+        hooks._bracket_expansion_size(word)
+    reason = hooks.decide({"tool_name": "Bash", "tool_input": {"command": "cat " + word}})
+    assert reason and word in reason and "character class" in reason
+
+
+def test_expanded_length_keeps_a_word_at_the_path_limit():
+    word = "/tmp/" + "[abcdefghij]" * 4 + "/notes.env.md" + "a" * 35
+    assert hooks._may_name_sensitive(word)
+    assert hooks._bracket_expansion_size(word) == hooks._BRACKET_EXPANSION_LIMIT
+    assert hooks._bracket_expansion_size(word) * hooks._expanded_bracket_length(word) < hooks._BRACKET_EXPANSION_CHAR_BUDGET
+    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": f"cat {word}"}}) is None
+
+
+def test_unmatched_brackets_do_not_stall_the_guard():
+    word = "x.[a-c]" + "[" * 40000
+    start = time.perf_counter()
+    assert hooks._may_name_sensitive(word)
+    hooks.decide({"tool_name": "Bash", "tool_input": {"command": "cat " + word}})
+    assert time.perf_counter() - start < 1
+
+
+def test_words_that_each_fit_are_refused_when_their_characters_add_up():
+    word = "x.[" + chr(0x4E00) + "-" + chr(0x4E00 + 9999) + "]" + "a" * 89
+    assert hooks._bracket_expansion_size(word) * hooks._expanded_bracket_length(word) < hooks._BRACKET_EXPANSION_CHAR_BUDGET
+    one = hooks.decide({"tool_name": "Bash", "tool_input": {"command": "cat " + word}})
+    assert one is None
+    reason = hooks.decide({"tool_name": "Bash", "tool_input": {"command": f"cat {word} {word}"}})
+    assert reason and "characters" in reason and "character class" in reason
+
+
+def test_the_character_budget_takes_the_boundary_and_refuses_one_over(monkeypatch):
+    monkeypatch.setattr(hooks, "_BRACKET_EXPANSION_CHAR_BUDGET", 10)
+    assert hooks._bracket_expansion_size(".[ab]xxx") == 2
+    with pytest.raises(hooks._ExpansionTooWide):
+        hooks._bracket_expansion_size(".[ab]xxxx")
+
+
+def test_the_character_budget_counts_expanded_characters_not_bracket_syntax(monkeypatch):
+    monkeypatch.setattr(hooks, "_BRACKET_EXPANSION_CHAR_BUDGET", 12)
+    assert hooks._expand_bracket_classes(".[abcdef]") == [".a", ".b", ".c", ".d", ".e", ".f"]
+
+
 def test_a_word_past_the_expansion_limit_is_refused():
     word = "/tmp/" + "[abcdefghij]" * 5 + "/.env"
     with pytest.raises(hooks._ExpansionTooLarge):

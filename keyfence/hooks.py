@@ -33,8 +33,8 @@ PATH_KEYS = ("file_path", "notebook_path", "path")
 _WORD_SEPARATORS = re.compile(r"""[\s;&|()`<>"'=,:]+""")
 _URL_WITH_SCHEME = re.compile(r"""(?<![A-Za-z0-9+.-])(?:https?|ftps?|wss?)://[^\s;&|()<>"']*""", re.IGNORECASE)
 _GLOB = re.compile(r"[*?]+")
-_BRACKET_CLASS = re.compile(r"\[([^\]/]+)\]")
 _BRACKET_EXPANSION_LIMIT = 10000
+_BRACKET_EXPANSION_CHAR_BUDGET = 1_000_000
 _BRACKET_TOTAL_LIMIT = 50000
 _PREFIXES = (
     r"(?:(?:sudo|xargs|nohup|time|nice|exec)(?:\s+-\S+(?:\s+[^-\s]\S*)?)*\s+|(?:command(?:\s+-p)?|builtin|eval)\s+|"
@@ -277,12 +277,47 @@ class _ExpansionTooLarge(Exception):
     pass
 
 
+class _ExpansionTooWide(_ExpansionTooLarge):
+    pass
+
+
+def _bracket_class_spans(word: str) -> list[tuple[int, int, str]]:
+    spans = []
+    index = 0
+    length = len(word)
+    while index < length:
+        if word[index] != "[":
+            index += 1
+            continue
+        start = index
+        index += 1
+        body = index
+        while index < length and word[index] not in "]/":
+            index += 1
+        if index < length and word[index] == "]" and index > body:
+            spans.append((start, index + 1, word[body:index]))
+            index += 1
+            continue
+        if index >= length:
+            break
+        index = start + 1 if word[index] == "]" else index
+    return spans
+
+
+def _expanded_bracket_length(word: str) -> int:
+    return len(word) - sum(end - start - 1 for start, end, _body in _bracket_class_spans(word))
+
+
 def _bracket_expansion_size(word: str) -> int:
+    spans = _bracket_class_spans(word)
+    length = len(word) - sum(end - start - 1 for start, end, _body in spans)
     size = 1
-    for match in _BRACKET_CLASS.finditer(word):
-        size *= len(_bracket_class_chars(match.group(1)))
+    for _start, _end, body in spans:
+        size *= len(_bracket_class_chars(body))
         if size > _BRACKET_EXPANSION_LIMIT:
             raise _ExpansionTooLarge(word)
+        if size * length > _BRACKET_EXPANSION_CHAR_BUDGET:
+            raise _ExpansionTooWide(word)
     return size
 
 
@@ -314,17 +349,27 @@ def _positions(text: str) -> list[set[str]]:
     return positions
 
 
+def _spans_leave_a_bracket(word: str, spans: list[tuple[int, int, str]]) -> bool:
+    cursor = 0
+    for start, end, _body in spans:
+        if "[" in word[cursor:start]:
+            return True
+        cursor = end
+    return "[" in word[cursor:]
+
+
 def _may_name_sensitive(word: str) -> bool:
-    if _GLOB.search(word) or "[" in _BRACKET_CLASS.sub("", word) or any(
-            match.group(1)[0] in "!^" or "[" in match.group(1) for match in _BRACKET_CLASS.finditer(word)):
+    spans = _bracket_class_spans(word)
+    if _GLOB.search(word) or _spans_leave_a_bracket(word, spans) or any(
+            body[:1] in "!^" or "[" in body for _start, _end, body in spans):
         return True
     positions: list[set[str]] = [{"/"}]
     cursor = 0
     members_seen = 0
-    for match in _BRACKET_CLASS.finditer(word):
-        positions.extend(_positions(word[cursor:match.start()]))
+    for start, end, body in spans:
+        positions.extend(_positions(word[cursor:start]))
         chars: set[str] = set()
-        members = _bracket_class_chars(match.group(1))
+        members = _bracket_class_chars(body)
         members_seen += len(members)
         if members_seen > _BRACKET_EXPANSION_LIMIT:
             return True
@@ -336,7 +381,7 @@ def _may_name_sensitive(word: str) -> bool:
             if folded == "\\":
                 chars.add("/")
         positions.append(chars)
-        cursor = match.end()
+        cursor = end
     positions.extend(_positions(word[cursor:]))
     present = set().union(*positions)
     return any(_spells(positions, literal) for literal in _SENSITIVE_LITERALS if present.issuperset(literal))
@@ -360,18 +405,18 @@ def _spells(positions: list[set[str]], literal: str) -> bool:
 
 
 def _expand_bracket_classes(word: str) -> list[str]:
-    classes = list(_BRACKET_CLASS.finditer(word))
+    classes = _bracket_class_spans(word)
     if not classes:
         return []
     _bracket_expansion_size(word)
     expanded = []
-    for combination in itertools.product(*(_bracket_class_chars(match.group(1)) for match in classes)):
+    for combination in itertools.product(*(_bracket_class_chars(body) for _start, _end, body in classes)):
         result = []
         cursor = 0
-        for match, ch in zip(classes, combination):
-            result.append(word[cursor:match.start()])
+        for (start, end, _body), ch in zip(classes, combination):
+            result.append(word[cursor:start])
             result.append(ch)
-            cursor = match.end()
+            cursor = end
         result.append(word[cursor:])
         expanded.append("".join(result))
     return expanded
@@ -388,28 +433,42 @@ def paths_in_command(command: str) -> list[str]:
                 unglobbed = _GLOB.sub("", word)
                 if unglobbed and unglobbed != word:
                     found.append(unglobbed)
-                if _BRACKET_CLASS.search(word) and _may_name_sensitive(word):
+                if _bracket_class_spans(word) and _may_name_sensitive(word):
                     found.extend(_expand_bracket_classes(word))
     return found
 
 
+def _bracket_class_word_refusal(word: str) -> str:
+    return (f"keyfence blocked {word}: it carries so many bracket classes that "
+            f"deciding whether it names a secret file would take too long to be a "
+            f"guard. Write the path without a character class.")
+
+
 def _refusal_for_too_many_bracket_classes(command: str) -> str | None:
     total = 0
+    chars = 0
     for word in _WORD_SEPARATORS.split(_mask_url_spans(command)):
         if not word or word.startswith("-") or not any(c in word for c in "/._"):
             continue
-        if _is_url_remainder(word) or not _BRACKET_CLASS.search(word):
+        if _is_url_remainder(word) or not _bracket_class_spans(word):
             continue
         try:
-            total += _bracket_expansion_size(word)
+            paths = _bracket_expansion_size(word)
+        except _ExpansionTooWide:
+            return _bracket_class_word_refusal(word)
         except _ExpansionTooLarge:
             if _may_name_sensitive(word):
-                return (f"keyfence blocked {word}: it carries so many bracket classes that "
-                        f"deciding whether it names a secret file would take too long to be a "
-                        f"guard. Write the path without a character class.")
+                return _bracket_class_word_refusal(word)
+        else:
+            total += paths
+            chars += paths * _expanded_bracket_length(word)
         if total > _BRACKET_TOTAL_LIMIT:
             return (f"keyfence blocked this command: its bracket classes expand to more than "
                     f"{_BRACKET_TOTAL_LIMIT} paths, so deciding whether one names a secret file "
+                    f"would take too long to be a guard. Write the paths without character classes.")
+        if chars > _BRACKET_EXPANSION_CHAR_BUDGET:
+            return (f"keyfence blocked this command: its bracket classes expand to more than "
+                    f"{_BRACKET_EXPANSION_CHAR_BUDGET} characters, so deciding whether one names a secret file "
                     f"would take too long to be a guard. Write the paths without character classes.")
     return None
 
