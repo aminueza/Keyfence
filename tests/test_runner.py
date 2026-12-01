@@ -199,7 +199,7 @@ def test_run_local_defaults_to_command_name(home, monkeypatch, tmp_path):
                         lambda cmd, env, stdout, stderr, **_kwargs: seen.update(cmd=cmd) or FakeProxy())
     monkeypatch.setattr(runner, "port_open", lambda port: "cmd" in seen)
     monkeypatch.setattr(runner, "addon_live", lambda port: True)
-    monkeypatch.setattr(runner.subprocess, "call", lambda command, env: 0)
+    monkeypatch.setattr(runner, "_run_foreground", lambda command, env: 0)
     assert runner.run(["/usr/local/bin/claude", "-p"], 8899, ca_cert=ca, timeout=1, local="") == 0
     assert "local:claude" in seen["cmd"]
 
@@ -262,13 +262,13 @@ def test_run_keeps_intercepting_every_host_when_asked_to(home, write_config, mon
 @pytest.mark.parametrize(("signal_number", "expected"), [(15, 143), (9, 137), (2, 130)])
 def test_run_reports_a_signal_death_as_128_plus_the_signal(home, monkeypatch, tmp_path, signal_number, expected):
     ca = _wire_fake_proxy(monkeypatch, tmp_path)
-    monkeypatch.setattr(runner.subprocess, "call", lambda command, env: -signal_number)
+    monkeypatch.setattr(runner, "_run_foreground", lambda command, env: -signal_number)
     assert runner.run([sys.executable], 8899, ca_cert=ca, timeout=1) == expected
 
 
 def test_run_keeps_a_positive_exit_code_as_it_is(home, monkeypatch, tmp_path):
     ca = _wire_fake_proxy(monkeypatch, tmp_path)
-    monkeypatch.setattr(runner.subprocess, "call", lambda command, env: 3)
+    monkeypatch.setattr(runner, "_run_foreground", lambda command, env: 3)
     assert runner.run([sys.executable], 8899, ca_cert=ca, timeout=1) == 3
 
 
@@ -281,7 +281,7 @@ def test_run_record_and_linger(home, monkeypatch, tmp_path, capsys):
                         lambda cmd, env, stdout, stderr, **_kwargs: seen.update(cmd=cmd) or proxy)
     monkeypatch.setattr(runner, "port_open", lambda port: "cmd" in seen)
     monkeypatch.setattr(runner, "addon_live", lambda port: True)
-    monkeypatch.setattr(runner.subprocess, "call", lambda command, env: 0)
+    monkeypatch.setattr(runner, "_run_foreground", lambda command, env: 0)
     slept = []
     monkeypatch.setattr(runner.time, "sleep", lambda s: slept.append(s))
     assert runner.run([sys.executable], 8899, ca_cert=ca, timeout=1, record=tmp_path / "rec" / "s.flows", linger=45) == 0
@@ -295,7 +295,7 @@ def test_run_record_and_linger(home, monkeypatch, tmp_path, capsys):
 
 def test_run_returns_the_command_code_when_ctrl_c_ends_the_linger(home, monkeypatch, tmp_path, capsys):
     ca = _wire_fake_proxy(monkeypatch, tmp_path)
-    monkeypatch.setattr(runner.subprocess, "call", lambda command, env: 3)
+    monkeypatch.setattr(runner, "_run_foreground", lambda command, env: 3)
 
     def interrupted(_seconds):
         raise KeyboardInterrupt
@@ -313,7 +313,7 @@ def _wire_fake_proxy(monkeypatch, tmp_path, seen=None):
                         lambda cmd, env, stdout, stderr, **_kwargs: seen.update(cmd=cmd) or FakeProxy())
     monkeypatch.setattr(runner, "port_open", lambda port: "cmd" in seen)
     monkeypatch.setattr(runner, "addon_live", lambda port: True)
-    monkeypatch.setattr(runner.subprocess, "call", lambda command, env: 0)
+    monkeypatch.setattr(runner, "_run_foreground", lambda command, env: 0)
     return ca
 
 
@@ -516,7 +516,7 @@ def _run_without_port(monkeypatch, tmp_path, default_busy):
     monkeypatch.setattr(runner, "port_open",
                         lambda port: (default_busy and port == runner.DEFAULT_PORT) or "proxy_cmd" in seen)
     monkeypatch.setattr(runner, "addon_live", lambda port: seen["probed"].append(port) or True)
-    monkeypatch.setattr(runner.subprocess, "call", lambda command, env: seen.update(env=env) or 0)
+    monkeypatch.setattr(runner, "_run_foreground", lambda command, env: seen.update(env=env) or 0)
     assert runner.run([sys.executable], ca_cert=ca, timeout=1) == 0
     seen["port"] = int(seen["proxy_cmd"][seen["proxy_cmd"].index("--listen-port") + 1])
     return seen
@@ -693,7 +693,7 @@ def _child_env_for_config(write_config, monkeypatch, tmp_path, config_text):
     monkeypatch.delenv("NO_PROXY", raising=False)
     monkeypatch.delenv("no_proxy", raising=False)
     ca = _wire_fake_proxy(monkeypatch, tmp_path, seen)
-    monkeypatch.setattr(runner.subprocess, "call", lambda command, env: seen.update(env=env) or 0)
+    monkeypatch.setattr(runner, "_run_foreground", lambda command, env: seen.update(env=env) or 0)
     assert runner.run([sys.executable], 8899, ca_cert=ca, timeout=1) == 0
     return seen["env"]
 
@@ -918,7 +918,7 @@ def test_run_hands_the_child_the_bundle_and_the_single_certificate(home, write_c
     write_config("mode: redact\n")
     ca = _wire_fake_proxy(monkeypatch, tmp_path)
     seen = {}
-    monkeypatch.setattr(runner.subprocess, "call", lambda command, env: seen.update(env=env) or 0)
+    monkeypatch.setattr(runner, "_run_foreground", lambda command, env: seen.update(env=env) or 0)
     assert runner.run([sys.executable], 8899, ca_cert=ca, timeout=1) == 0
     bundle = home / runner.BUNDLE_NAME
     assert bundle.exists() and bundle.read_text().endswith(ca.read_text())
@@ -934,7 +934,7 @@ def test_run_refuses_to_start_the_command_when_the_bundle_cannot_be_built(home, 
                         lambda cmd, env, stdout, stderr, **_kwargs: seen.update(cmd=cmd) or proxy)
     monkeypatch.setattr(runner, "port_open", lambda port: "cmd" in seen)
     monkeypatch.setattr(runner, "addon_live", lambda port: True)
-    monkeypatch.setattr(runner.subprocess, "call", lambda *a, **k: pytest.fail("must not start the command"))
+    monkeypatch.setattr(runner, "_run_foreground", lambda *a, **k: pytest.fail("must not start the command"))
     ca = tmp_path / "ca.pem"
     ca.write_text(CA_PEM)
     only_roots(paths=("/nowhere/ca-bundle.crt",))
@@ -1061,7 +1061,7 @@ def test_run_success(home, monkeypatch, tmp_path):
         seen["env"] = env
         return 7
 
-    monkeypatch.setattr(runner.subprocess, "call", fake_call)
+    monkeypatch.setattr(runner, "_run_foreground", fake_call)
     code = runner.run([sys.executable, "hi"], 8899, ca_cert=ca, timeout=1)
     assert code == 7
     assert seen["command"] == [sys.executable, "hi"]
@@ -1089,7 +1089,7 @@ def test_run_refuses_to_start_the_command_when_the_addon_is_not_answering(home, 
     monkeypatch.setattr(runner.subprocess, "Popen", lambda cmd, env, stdout, stderr, **_kwargs: seen.update(cmd=cmd) or proxy)
     monkeypatch.setattr(runner, "port_open", lambda port: "cmd" in seen)
     monkeypatch.setattr(runner, "addon_live", lambda port: False)
-    monkeypatch.setattr(runner.subprocess, "call", lambda command, env: pytest.fail("must not start the command"))
+    monkeypatch.setattr(runner, "_run_foreground", lambda command, env: pytest.fail("must not start the command"))
     assert runner.run([sys.executable], 8899, ca_cert=ca, timeout=0.05) == 1
     assert "addon is not answering" in capsys.readouterr().out
     assert proxy.terminated
@@ -1199,7 +1199,7 @@ def test_run_starts_the_command_from_path_not_from_the_current_directory(home, m
     seen = {}
     ca = _wire_fake_proxy(monkeypatch, tmp_path)
     monkeypatch.setattr(runner, "mitmdump_path", lambda: sys.executable)
-    monkeypatch.setattr(runner.subprocess, "call", lambda command, env: seen.update(command=command) or 0)
+    monkeypatch.setattr(runner, "_run_foreground", lambda command, env: seen.update(command=command) or 0)
     real = clone.plant(clone.bin, "tool", "real")
     clone.plant(clone.repo, "tool", "planted")
     assert runner.run(["tool", "-x"], 8899, ca_cert=ca, timeout=1) == 0
@@ -1212,7 +1212,7 @@ def test_run_refuses_a_command_that_is_only_in_the_current_directory(home, monke
     ca = _wire_fake_proxy(monkeypatch, tmp_path, seen)
     monkeypatch.setattr(runner, "mitmdump_path", lambda: sys.executable)
     monkeypatch.setattr(runner.subprocess, "Popen", lambda cmd, env, stdout, stderr, **_kwargs: seen.update(cmd=cmd) or proxy)
-    monkeypatch.setattr(runner.subprocess, "call", lambda command, env: pytest.fail("the command must not start"))
+    monkeypatch.setattr(runner, "_run_foreground", lambda command, env: pytest.fail("the command must not start"))
     clone.plant(clone.repo, "tool", "planted")
     assert runner.run(["tool"], 8899, ca_cert=ca, timeout=1) == 127
     assert "keyfence: tool not found on PATH" in capsys.readouterr().err
@@ -1269,7 +1269,6 @@ def test_run_lets_the_command_handle_ctrl_c(home, monkeypatch, tmp_path):
         return real_popen(cmd, env=env, stdout=stdout, stderr=stderr, **kwargs)
 
     monkeypatch.setattr(runner.subprocess, "Popen", popen)
-    monkeypatch.setattr(runner.subprocess, "call", subprocess.call)
     # Free before start_proxy, then listening once the fake proxy started.
     monkeypatch.setattr(runner, "port_open", lambda port: "proxy" in seen)
     monkeypatch.setattr(runner, "addon_live", lambda port: True)
@@ -1291,7 +1290,10 @@ def test_run_lets_the_command_handle_ctrl_c(home, monkeypatch, tmp_path):
     # current group would signal the runner agent too: take a private group
     # for the duration of the test and hand it back afterwards.
     original_pgid = os.getpgrp()
-    os.setpgid(0, 0)
+    try:
+        os.setpgid(0, 0)
+    except PermissionError:
+        pytest.skip("the test process leads its session")
     private_pgid = os.getpgrp()
 
     def interrupt():
@@ -1360,7 +1362,7 @@ def test_run_stops_the_proxy_when_sigterm_or_sighup_stops_it(
         os.kill(os.getpid(), signal_number)
         return 0
 
-    monkeypatch.setattr(runner.subprocess, "call", signal_self)
+    monkeypatch.setattr(runner, "_run_foreground", signal_self)
     previous = signal.signal(signal_number, guard)
     try:
         assert runner.run([sys.executable], 8899, ca_cert=ca, timeout=1) == expected
@@ -1399,7 +1401,7 @@ def test_run_stops_when_the_termination_signal_is_lost_inside_a_finalizer(
         return proxy
 
     monkeypatch.setattr(runner, "start_proxy", start)
-    monkeypatch.setattr(runner.subprocess, "call", lambda command, env: started.append(command) or 0)
+    monkeypatch.setattr(runner, "_run_foreground", lambda command, env: started.append(command) or 0)
     previous = signal.signal(signal_number, lambda signum, frame: None)
     try:
         assert runner.run([sys.executable], 8899, ca_cert=ca, timeout=1) == expected
@@ -1476,7 +1478,7 @@ def test_run_stops_the_proxy_even_when_a_second_signal_arrives(home, monkeypatch
         os.kill(os.getpid(), signal.SIGTERM)
         return 0
 
-    monkeypatch.setattr(runner.subprocess, "call", signal_self)
+    monkeypatch.setattr(runner, "_run_foreground", signal_self)
     guard = lambda signum, frame: (_ for _ in ()).throw(AssertionError("the signal escaped run()"))
     previous = signal.signal(signal.SIGTERM, guard)
     try:
@@ -1513,7 +1515,7 @@ def test_an_ignored_sighup_stays_ignored_so_nohup_keeps_working(home, monkeypatc
         os.kill(os.getpid(), signal.SIGHUP)
         return 0
 
-    monkeypatch.setattr(runner.subprocess, "call", hang_up)
+    monkeypatch.setattr(runner, "_run_foreground", hang_up)
     sigterm_before = signal.getsignal(signal.SIGTERM)
     previous = signal.signal(signal.SIGHUP, signal.SIG_IGN)
     try:
@@ -1526,10 +1528,12 @@ def test_an_ignored_sighup_stays_ignored_so_nohup_keeps_working(home, monkeypatc
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX signals")
 def test_an_ignored_sigint_stays_ignored_for_the_command(home, monkeypatch, tmp_path):
+    real_run_foreground = runner._run_foreground
     ca = _wire_fake_proxy(monkeypatch, tmp_path)
+    monkeypatch.setattr(runner, "_run_foreground", real_run_foreground)
     during = {}
-    monkeypatch.setattr(runner.subprocess, "call",
-                        lambda command, env: during.update(handler=signal.getsignal(signal.SIGINT)) or 0)
+    monkeypatch.setattr(runner._TerminationWatch, "run_command",
+                        lambda self, command, env: during.update(handler=signal.getsignal(signal.SIGINT)) or 0)
     previous = signal.signal(signal.SIGINT, signal.SIG_IGN)
     try:
         assert runner.run([sys.executable], 8899, ca_cert=ca, timeout=1) == 0
@@ -1597,3 +1601,256 @@ def test_build_env_vault_records_the_shape_of_a_value_that_holds_a_space(home):
         assert json.loads(built.path.read_text())["shapes"] == [[7, 21, 7]]
     finally:
         built.remove_files()
+
+
+TRAP_AND_FINISH = (
+    "import signal, sys, time\n"
+    "marker, ready = sys.argv[1], sys.argv[2]\n"
+    "caught = []\n"
+    "signal.signal(signal.SIGTERM, lambda signum, frame: caught.append(signum))\n"
+    "signal.signal(signal.SIGHUP, lambda signum, frame: caught.append(signum))\n"
+    "open(ready, 'w').close()\n"
+    "while not caught:\n"
+    "    time.sleep(0.01)\n"
+    "time.sleep(0.4)\n"
+    "with open(marker, 'w') as handle:\n"
+    "    handle.write(' '.join(str(signum) for signum in caught))\n"
+    "sys.exit(128 + caught[0])\n"
+)
+
+
+def _wire_real_command(monkeypatch, tmp_path):
+    real_popen = subprocess.Popen
+    seen = {}
+    proxy = FakeProxy()
+    ca = tmp_path / "ca.pem"
+    ca.write_text(CA_PEM)
+
+    def popen(cmd, env=None, stdout=None, stderr=None, **kwargs):
+        if "mitmdump" in Path(str(cmd[0])).name:
+            seen["proxy"] = True
+            return proxy
+        return real_popen(cmd, env=env, stdout=stdout, stderr=stderr, **kwargs)
+
+    monkeypatch.setattr(runner.subprocess, "Popen", popen)
+    monkeypatch.setattr(runner, "port_open", lambda port: "proxy" in seen)
+    monkeypatch.setattr(runner, "addon_live", lambda port: True)
+    marker, ready = tmp_path / "marker", tmp_path / "ready"
+    script = tmp_path / "trap_and_finish.py"
+    script.write_text(TRAP_AND_FINISH)
+    return ca, proxy, [sys.executable, str(script), str(marker), str(ready)], marker, ready
+
+
+def _send_when_ready(ready, send):
+    done = threading.Event()
+
+    def wait_then_send():
+        deadline = time.monotonic() + 30
+        while not ready.exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        if not done.is_set():
+            send()
+
+    threading.Thread(target=wait_then_send, daemon=True).start()
+    return done
+
+
+def _assert_cleaned_up(proxy):
+    assert proxy.terminated
+    env_dir = runner.DEFAULT_DIR / runner.ENV_VAULT_DIR
+    assert not env_dir.exists() or list(env_dir.iterdir()) == []
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX signals")
+@pytest.mark.parametrize("signal_name", ["SIGTERM", "SIGHUP"])
+def test_run_forwards_a_signal_sent_to_keyfence_alone_to_the_command_once(
+        home, monkeypatch, tmp_path, signal_name):
+    signal_number = getattr(signal, signal_name)
+    ca, proxy, command, marker, ready = _wire_real_command(monkeypatch, tmp_path)
+    done = _send_when_ready(ready, lambda: os.kill(os.getpid(), signal_number))
+    try:
+        code = runner.run(command, 8899, ca_cert=ca, timeout=1)
+    finally:
+        done.set()
+    assert marker.read_text() == str(int(signal_number))
+    assert code == 128 + signal_number
+    _assert_cleaned_up(proxy)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX signals")
+@pytest.mark.parametrize("signal_name", ["SIGTERM", "SIGHUP"])
+def test_run_does_not_forward_a_signal_the_command_got_with_the_whole_group(
+        home, monkeypatch, tmp_path, signal_name):
+    signal_number = getattr(signal, signal_name)
+    ca, proxy, command, marker, ready = _wire_real_command(monkeypatch, tmp_path)
+    original_pgid = os.getpgrp()
+    try:
+        os.setpgid(0, 0)
+    except PermissionError:
+        pytest.skip("the test process leads its session")
+    private_pgid = os.getpgrp()
+    done = _send_when_ready(ready, lambda: os.killpg(private_pgid, signal_number))
+    try:
+        code = runner.run(command, 8899, ca_cert=ca, timeout=1)
+    finally:
+        done.set()
+        os.setpgid(0, original_pgid)
+    assert marker.read_text() == str(int(signal_number))
+    assert code == 128 + signal_number
+    _assert_cleaned_up(proxy)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX signals")
+def test_run_forwards_the_signal_once_when_the_group_check_is_not_available(home, monkeypatch, tmp_path):
+    ca, proxy, command, marker, ready = _wire_real_command(monkeypatch, tmp_path)
+    monkeypatch.setattr(runner._Sentinel, "start", classmethod(lambda cls: None))
+    done = _send_when_ready(ready, lambda: os.kill(os.getpid(), signal.SIGTERM))
+    try:
+        code = runner.run(command, 8899, ca_cert=ca, timeout=1)
+    finally:
+        done.set()
+    assert marker.read_text() == str(int(signal.SIGTERM))
+    assert code == 128 + signal.SIGTERM
+    _assert_cleaned_up(proxy)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX signals")
+def test_run_waits_for_the_command_before_it_stops_the_proxy(home, monkeypatch, tmp_path):
+    ca, proxy, command, marker, ready = _wire_real_command(monkeypatch, tmp_path)
+    states = []
+    real_stop = runner.stop_proxy
+    monkeypatch.setattr(runner, "stop_proxy", lambda target: states.append(marker.exists()) or real_stop(target))
+    done = _send_when_ready(ready, lambda: os.kill(os.getpid(), signal.SIGTERM))
+    try:
+        runner.run(command, 8899, ca_cert=ca, timeout=1)
+    finally:
+        done.set()
+    assert states == [True]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX signals")
+def test_run_returns_the_exit_code_the_command_chose_after_the_signal(home, monkeypatch, tmp_path):
+    ca, proxy, command, marker, ready = _wire_real_command(monkeypatch, tmp_path)
+    script = Path(command[1])
+    script.write_text(TRAP_AND_FINISH.replace("sys.exit(128 + caught[0])", "sys.exit(5)"))
+    done = _send_when_ready(ready, lambda: os.kill(os.getpid(), signal.SIGHUP))
+    try:
+        assert runner.run(command, 8899, ca_cert=ca, timeout=1) == 5
+    finally:
+        done.set()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX signals")
+def test_run_does_not_linger_after_a_termination_signal(home, monkeypatch, tmp_path, capsys):
+    ca, proxy, command, marker, ready = _wire_real_command(monkeypatch, tmp_path)
+    slept = []
+    real_sleep = time.sleep
+    monkeypatch.setattr(runner.time, "sleep",
+                        lambda seconds: slept.append(seconds) if seconds >= 30 else real_sleep(seconds))
+    done = _send_when_ready(ready, lambda: os.kill(os.getpid(), signal.SIGTERM))
+    try:
+        runner.run(command, 8899, ca_cert=ca, timeout=1, linger=30)
+    finally:
+        done.set()
+    assert "keeping the proxy up" not in capsys.readouterr().out
+    assert slept == []
+
+
+def _exec_with_trap(tmp_path, send, expected_code):
+    if not Path(runner.mitmdump_path()).is_file():
+        pytest.skip("mitmdump is not installed")
+    port = runner.free_port()
+    marker, ready = tmp_path / "marker", tmp_path / "ready"
+    script = tmp_path / "trap_and_finish.py"
+    script.write_text(TRAP_AND_FINISH)
+    env = dict(os.environ, HOME=str(tmp_path), KEYFENCE_HOME=str(tmp_path / "home"),
+               KEYFENCE_CONFIG=str(tmp_path / "config.yaml"), MITMPROXY_CONFDIR=str(tmp_path / "mitm"))
+    env.pop("KEYFENCE_ENV_VAULT", None)
+    repo = Path(__file__).resolve().parent.parent
+    process = subprocess.Popen(
+        [sys.executable, "-m", "keyfence", "exec", "-p", str(port), "--",
+         sys.executable, str(script), str(marker), str(ready)],
+        env=env, cwd=repo, start_new_session=True)
+    try:
+        assert runner.wait_for(lambda: runner.addon_live(port) and ready.exists(), 30), "the command never started"
+        send(process)
+        assert process.wait(timeout=15) == expected_code
+        assert runner.wait_for(lambda: not runner.port_open(port), 5), "mitmdump kept the port"
+        return marker.read_text()
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(process.pid, signal.SIGKILL)
+            process.wait(timeout=10)
+        listing = subprocess.run(["ps", "-eo", "pid=,command="], capture_output=True, text=True).stdout
+        for line in listing.splitlines():
+            if f"--listen-port {port}" in line:
+                with contextlib.suppress(ProcessLookupError, ValueError):
+                    os.kill(int(line.split()[0]), signal.SIGKILL)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX process groups")
+@pytest.mark.parametrize("signal_name", ["SIGTERM", "SIGHUP"])
+def test_exec_lets_the_command_finish_when_its_process_group_is_signaled(tmp_path, signal_name):
+    signal_number = getattr(signal, signal_name)
+    marker = _exec_with_trap(tmp_path, lambda process: os.killpg(process.pid, signal_number),
+                             128 + signal_number)
+    assert marker == str(int(signal_number))
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX process groups")
+@pytest.mark.parametrize("signal_name", ["SIGTERM", "SIGHUP"])
+def test_exec_passes_a_signal_sent_to_keyfence_alone_to_the_command_once(tmp_path, signal_name):
+    signal_number = getattr(signal, signal_name)
+    marker = _exec_with_trap(tmp_path, lambda process: os.kill(process.pid, signal_number),
+                             128 + signal_number)
+    assert marker == str(int(signal_number))
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX signals")
+def test_sentinel_keeps_the_reports_it_has_not_been_asked_about_yet():
+    sentinel = runner._Sentinel.start()
+    assert sentinel is not None
+    try:
+        os.kill(sentinel.proc.pid, signal.SIGHUP)
+        os.kill(sentinel.proc.pid, signal.SIGTERM)
+        time.sleep(0.2)
+        assert sentinel.saw(signal.SIGTERM)
+        assert sentinel.saw(signal.SIGHUP)
+        assert not sentinel.saw(signal.SIGHUP)
+    finally:
+        sentinel.stop()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX signals")
+def test_run_passes_on_a_signal_that_arrived_while_the_command_was_being_started(
+        home, monkeypatch, tmp_path):
+    ca, proxy, command, marker, ready = _wire_real_command(monkeypatch, tmp_path)
+    command[1:] = ["-c", "import time; time.sleep(30)"]
+    real_popen = runner.subprocess.Popen
+
+    def popen(cmd, *args, **kwargs):
+        if list(cmd) == command:
+            os.kill(os.getpid(), signal.SIGTERM)
+        return real_popen(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(runner.subprocess, "Popen", popen)
+    monkeypatch.setattr(runner._Sentinel, "saw", lambda self, signum: True)
+    begun = time.monotonic()
+    assert runner.run(command, 8899, ca_cert=ca, timeout=1) == 128 + signal.SIGTERM
+    assert time.monotonic() - begun < 10
+    _assert_cleaned_up(proxy)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX signals")
+def test_run_finishes_its_cleanup_when_a_signal_arrives_while_the_proxy_stops(home, monkeypatch, tmp_path):
+    ca, proxy, command, marker, ready = _wire_real_command(monkeypatch, tmp_path)
+    command[1:] = ["-c", "pass"]
+    original = runner.stop_proxy
+
+    def stop_with_signal(target):
+        os.kill(os.getpid(), signal.SIGTERM)
+        original(target)
+
+    monkeypatch.setattr(runner, "stop_proxy", stop_with_signal)
+    assert runner.run(command, 8899, ca_cert=ca, timeout=1) == 0
+    _assert_cleaned_up(proxy)

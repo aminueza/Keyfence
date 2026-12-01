@@ -6,6 +6,7 @@ import http.client
 import json
 import os
 import re
+import select
 import signal
 import socket
 import ssl
@@ -361,6 +362,147 @@ def build_env_vault(environ: Mapping[str, str], everything: bool = False,
     return env_vault
 
 
+class _Termination(SystemExit):
+    pass
+
+
+SENTINEL_CODE = (
+    "import os, signal\n"
+    "def seen(signum, frame):\n"
+    "    os.write(1, bytes([signum]))\n"
+    "for signum in (signal.SIGTERM, signal.SIGHUP):\n"
+    "    signal.signal(signum, seen)\n"
+    "signal.signal(signal.SIGINT, signal.SIG_IGN)\n"
+    "os.write(1, b'\\0')\n"
+    "while os.read(0, 1):\n"
+    "    pass\n"
+)
+SENTINEL_START_TIMEOUT = 5.0
+GROUP_SIGNAL_WINDOW = 0.25
+
+
+class _Sentinel:
+    def __init__(self, proc: subprocess.Popen):
+        self.proc = proc
+        self.fd = proc.stdout.fileno()
+        self.reported = bytearray()
+
+    @classmethod
+    def start(cls) -> _Sentinel | None:
+        if os.name != "posix":
+            return None
+        try:
+            proc = subprocess.Popen([sys.executable, "-I", "-S", "-c", SENTINEL_CODE], bufsize=0,
+                                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        except Exception:
+            return None
+        sentinel = cls(proc)
+        try:
+            ready = sentinel.read(SENTINEL_START_TIMEOUT) == b"\0"
+        except BaseException:
+            sentinel.stop()
+            raise
+        if not ready:
+            sentinel.stop()
+            return None
+        return sentinel
+
+    def read(self, timeout: float) -> bytes:
+        try:
+            if not select.select([self.fd], [], [], timeout)[0]:
+                return b""
+            return os.read(self.fd, 64)
+        except (OSError, ValueError):
+            return b""
+
+    def saw(self, signum: int) -> bool:
+        deadline = time.monotonic() + GROUP_SIGNAL_WINDOW
+        mark = bytes([signum])
+        while mark not in self.reported:
+            chunk = self.read(max(deadline - time.monotonic(), 0))
+            if not chunk:
+                return False
+            self.reported += chunk
+        del self.reported[self.reported.index(mark)]
+        return True
+
+    def stop(self) -> None:
+        with contextlib.suppress(OSError):
+            self.proc.stdin.close()
+        try:
+            self.proc.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            self.proc.kill()
+            self.proc.wait()
+        with contextlib.suppress(OSError):
+            self.proc.stdout.close()
+
+
+class _TerminationWatch:
+    def __init__(self) -> None:
+        self.received: list[int] = []
+        self.late: list[int] = []
+        self.child: subprocess.Popen | None = None
+        self.sentinel: _Sentinel | None = None
+        self.spawning = False
+        self.cleaning = False
+
+    def check(self) -> None:
+        if self.received:
+            raise _Termination(self.received[0])
+
+    def handle(self, signum: int, _frame) -> None:
+        first = not self.received
+        if first:
+            self.received.append(128 + signum)
+        if self.cleaning:
+            return
+        if self.spawning:
+            self.late.append(signum)
+        elif self.child is None:
+            if first:
+                raise _Termination(self.received[0])
+        else:
+            self.deliver(signum, self.child)
+
+    def deliver(self, signum: int, child: subprocess.Popen) -> None:
+        if self.sentinel is not None and self.sentinel.saw(signum):
+            return
+        with contextlib.suppress(OSError):
+            child.send_signal(signum)
+
+    def run_command(self, command: Sequence[str], env: Mapping[str, str]) -> int:
+        self.sentinel = _Sentinel.start()
+        child = None
+        try:
+            self.spawning = True
+            try:
+                child = subprocess.Popen(command, env=env)
+                self.child = child
+            finally:
+                self.spawning = False
+            for signum in self.late:
+                with contextlib.suppress(OSError):
+                    child.send_signal(signum)
+                if self.sentinel is not None:
+                    self.sentinel.saw(signum)
+            self.late.clear()
+            return child.wait()
+        except BaseException:
+            if child is not None:
+                child.kill()
+                child.wait()
+            raise
+        finally:
+            self.child = None
+            if self.sentinel is not None:
+                self.sentinel.stop()
+                self.sentinel = None
+
+
+_active_watch: _TerminationWatch | None = None
+
+
 def _run_foreground(command: Sequence[str], env: Mapping[str, str]) -> int:
     def defer(_signum, _frame):
         pass
@@ -372,39 +514,30 @@ def _run_foreground(command: Sequence[str], env: Mapping[str, str]) -> int:
     except (ValueError, OSError):
         previous = None
     try:
-        return subprocess.call(command, env=env)
+        if _active_watch is None:
+            return subprocess.call(command, env=env)
+        return _active_watch.run_command(command, env)
     finally:
         if previous is not None:
             signal.signal(signal.SIGINT, previous)
 
 
-class _Termination(SystemExit):
-    pass
-
-
 @contextlib.contextmanager
 def _stop_on_termination_signals():
+    global _active_watch
     numbers = (signal.SIGTERM, signal.SIGHUP) if os.name == "posix" else ()
-    received: list[int] = []
-
-    def terminate(signum, _frame):
-        if not received:
-            received.append(128 + signum)
-            raise _Termination(received[0])
-
-    def check() -> None:
-        if received:
-            raise _Termination(received[0])
-
+    watch = _TerminationWatch()
     previous: dict[signal.Signals, object] = {}
     for signum in numbers:
         if signal.getsignal(signum) == signal.SIG_IGN:
             continue
         with contextlib.suppress(ValueError, OSError):
-            previous[signum] = signal.signal(signum, terminate)
+            previous[signum] = signal.signal(signum, watch.handle)
+    _active_watch = watch
     try:
-        yield check
+        yield watch
     finally:
+        _active_watch = None
         for signum, handler in previous.items():
             with contextlib.suppress(ValueError, OSError):
                 signal.signal(signum, handler)
@@ -465,10 +598,10 @@ def run(command: Sequence[str], port: int | None = None, everything: bool = Fals
     extra += extra_record
     proxy = None
     try:
-        with _stop_on_termination_signals() as check_termination:
+        with _stop_on_termination_signals() as termination:
             try:
                 proxy = start_proxy(port, proxy_env, proxy_log, timeout, ca_cert, local, extra)
-                check_termination()
+                termination.check()
                 try:
                     bundle, _ = ensure_bundle(ca_cert)
                 except BundleError as exc:
@@ -479,12 +612,12 @@ def run(command: Sequence[str], port: int | None = None, everything: bool = Fals
                 except FileNotFoundError as exc:
                     print(f"keyfence: {exc}", file=sys.stderr)
                     return 127
-                check_termination()
+                termination.check()
                 code = _run_foreground(resolved, child_env(os.environ, port, ca_cert, bundle,
                                                            bypass_loopback=not loopback_monitored(config)))
                 if code < 0 and os.name == "posix":
                     code = 128 - code
-                if linger > 0 and proxy.poll() is None:
+                if linger > 0 and not termination.received and proxy.poll() is None:
                     print(f"keyfence: command exited, keeping the proxy up for {linger:.0f}s", flush=True)
                     try:
                         time.sleep(linger)
@@ -492,6 +625,7 @@ def run(command: Sequence[str], port: int | None = None, everything: bool = Fals
                         pass
                 return code
             finally:
+                termination.cleaning = True
                 if proxy is not None:
                     stop_proxy(proxy)
                 proxy_log.close()
