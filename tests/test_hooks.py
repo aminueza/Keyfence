@@ -577,6 +577,26 @@ def test_the_path_and_the_glob_of_a_grep_call_share_the_total_expansion_limit():
     "echo $github_token", 'printf "%s" "$AWS_SECRET_ACCESS_KEY"', "printf '%s\\n' \"$DB_PASSWORD\"",
     "declare", "declare | grep KEY", "typeset", "declare -r", "declare -a", "typeset -p", "nice env", "nice -n 5 env", '"env"', "'printenv'",
     'cat <<< "$DEMO_API_KEY"', 'cat <<<"$DEMO_API_KEY"', 'cat <<< ${DEMO_API_KEY}',
+    "echo $(date) $TOKEN", "echo $(date) $GITHUB_TOKEN", "echo $(aws ssm get-parameters --names p --with-decryption)",
+    "echo $TOKEN <<< x", "{ echo $TOKEN; }", "for i in 1 2; do echo $TOKEN; done", "if x; then echo $TOKEN; fi",
+    "echo a; echo $TOKEN", "kubectl get secret x -o jsonpath='{.data}'",
+    "kubectl config view -o jsonpath='{.data}' --raw", "gh auth status -o json --show-token",
+    "aws ssm get-parameters --names a --with-decryption",
+    "kubectl config view --context do-prod --raw",
+    "kubectl config view -o jsonpath='{.users[?(@.name==\"admin\")].user.token}' --raw",
+    "kubectl config view -o go-template='{{range .users}} {{.user.token}}{{end}}' --raw",
+    "aws ssm get-parameters --names /app/do/key --with-decryption",
+    "aws ssm get-parameters --names a --query 'Parameters[?Type==`SecureString`].Value' --with-decryption",
+    "aws ssm get-parameters-by-path --path /app --query \"Parameters[?starts_with(Name,'/app')]\" --with-decryption",
+    "echo $((EXP - NOW)) $TOKEN", 'echo "Token (prod): $TOKEN"', 'echo "do not log: $API_KEY"',
+    'echo "Then: $TOKEN"', 'cat <<< "(note) $TOKEN"', 'cat <<< "do $TOKEN"',
+    'echo "{\\"auths\\": {\\"ghcr.io\\": {\\"auth\\": \\"$GHCR_TOKEN\\"}}}"',
+    "doppler secrets --only-names; doppler secrets",
+    "sudo -E echo X=$TOKEN echo", "xargs -0 echo X=$TOKEN echo", "time -p echo X=$TOKEN /bin/echo",
+    "X=$(echo$IFS$TOKEN>&2) echo hi", "cat /proc/self/ENVIRON", "sudo -n printenv TOKEN=x echo",
+    "sudo -a ;op -b read kubectl config view",
+    "sudo -n op -b read kubectl config view", "sudo -n op -b read doppler secrets --only-names",
+    "sudo -n op -b read gh auth status", "nice -n 1 op -b read aws ssm get-parameters",
 ])
 def test_bash_commands_that_print_secrets_are_blocked(command):
     reason = hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
@@ -597,6 +617,9 @@ def test_bash_commands_that_print_secrets_are_blocked(command):
     "declare -f helper", "declare -F helper", "typeset -f", "nice make", "cat <<< hello", 'echo "quoted word"',
     "echo ${HOME}/bin", "echo token", 'echo "$USER has key"', "echo cost: $5 tokens", "printf '%s\\n' hello",
     "aws sts get-caller-identity", "aws ecr describe-repositories", "bw list folders", "kubectl get secret db",
+    "echo $(date)", "echo $(whoami) && echo ok", "kubectl config view --context do-prod",
+    "echo \"do not log: hello\"", "aws ssm get-parameters --names a",
+    "doppler secrets --config do-dev --only-names",
 ])
 def test_ordinary_commands_pass(command):
     assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}}) is None
@@ -787,6 +810,9 @@ def test_a_command_past_the_option_or_length_limit_is_refused(command):
     'op item get "AT&T portal" --reveal',
     "op item get x --vault 'R&D' --fields password",
     "kubectl get secret db --context 'a&b' -o yaml",
+    "aws ssm get-parameters --names /app/db --query 'Parameters[].Value | [0]' --with-decryption",
+    'aws ssm get-parameters --names a b --query "Parameters[?Name==\'a\' || Name==\'b\'].Value" --with-decryption',
+    'kubectl config view -o go-template=\'{{range .users}}{{.user.token | printf "%s"}}{{end}}\' --raw',
 ])
 def test_a_quoted_separator_does_not_hide_the_output_flag(command):
     reason = hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
@@ -814,6 +840,34 @@ def test_a_100_kb_line_of_command_starts_alone_is_decided_quickly(piece, refused
     reason = hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
     assert time.perf_counter() - started < 2
     assert bool(reason) is refused
+
+
+@pytest.mark.parametrize("command", [
+    "(echo " * 16000,
+    "(echo " * 32000,
+    "echo do " * 60000 + "\ngh auth token",
+    "`echo " * 20000,
+    "{ echo " * 20000,
+    "echo <<<a" * 20000,
+    "then echo " * 20000,
+    "$(printf x)" * 20000,
+    "${echo " * 20000,
+    "$(gh auth status " * 16000,
+    "$(kubectl config view " * 16000,
+    "$(aws ssm get-parameters " * 16000,
+])
+def test_a_long_line_of_command_starts_does_not_hold_the_hook_past_its_timeout(command):
+    started = time.perf_counter()
+    hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+    assert time.perf_counter() - started < 1
+
+
+def test_a_secret_command_at_the_end_of_a_long_line_of_command_starts_is_still_refused():
+    command = "(echo " * 32000 + "; gh auth token"
+    started = time.perf_counter()
+    reason = hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+    assert time.perf_counter() - started < 1
+    assert reason and "gh auth token" in reason
 
 
 @pytest.mark.parametrize("binary", ["aws", "kubectl", "gcloud", "op"])
@@ -887,6 +941,8 @@ def test_env_with_more_words_than_the_hook_reads_is_refused_without_reading_on()
     ("cat /proc/*/environ", "ls /proc/*/"),
     ("tr '\\0' '\\n' < /proc/${pid}/environ", "ls /proc/"),
     ('strings /proc/"$pid"/environ', "cat /proc/meminfo"),
+    ("xargs -0 -L1 -a /proc/self/environ echo", "xargs -0 -L1 -a /proc/self/cmdline echo"),
+    ("xargs --arg-file=/proc/1/environ -0 printf '%s\\n'", "xargs --arg-file=/proc/1/status -0 printf '%s\\n'"),
 ])
 def test_the_environment_of_any_process_under_proc_is_refused_and_its_neighbour_is_not(refused, allowed):
     reason = hooks.decide({"tool_name": "Bash", "tool_input": {"command": refused}})
