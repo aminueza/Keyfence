@@ -518,6 +518,7 @@ _OPTION_DUMPS = re.compile(
     _START + r"[\"']?(?:env[\"']?" + _nothing_but(_ENV_WORD)
     + r"|printenv[\"']?" + _nothing_but(_PRINTENV_WORD) + r")", re.MULTILINE)
 _SEGMENT_END = re.compile(r"[;|\n]|(?<!>)&(?!>)")
+_ANCHOR = re.compile(r"[;&|(`{\n]|\b(?:then|do|else)\b", re.IGNORECASE)
 _GH_AUTH_STATUS = re.compile(_START + r"gh\s+auth\s+status\b", re.IGNORECASE)
 _OP_FORMAT_JSON = re.compile(r"(?<![\w])OP_FORMAT=(?:[\"'])?json(?:[\"'])?(?!\w)", re.IGNORECASE)
 _OP_ITEM_GET = re.compile(r"(?<!\w)op" + _O + r"\s+item\s+get\b", re.IGNORECASE)
@@ -542,11 +543,11 @@ def _found_after(positions: list[int], start: int, stop: int) -> bool:
     return index < len(positions) and positions[index] < stop
 
 
-def _heads(regex, command: str):
+def _heads(regex, command: str, use_end: bool = False):
     position = 0
     while match := regex.search(command, position):
         yield match
-        position = match.start() + 1
+        position = match.end() if use_end else match.start() + 1
 
 
 def _segment_end(ends: list[int], start: int, length: int) -> int:
@@ -562,7 +563,7 @@ def _line_end(lines: list[int], start: int, length: int) -> int:
 def _prints_a_named_variable(command: str, ends: list[int]) -> bool:
     length = len(command)
     refs = [m.start() for m in _SECRET_VAR_REF.finditer(command)]
-    for match in _heads(_NAMED_DUMP, command):
+    for match in _heads(_NAMED_DUMP, command, use_end=True):
         if not match.group("echo"):
             return True
         if _PRINTENV_NAME.search(command, match.start(), match.end()):
@@ -577,30 +578,97 @@ def _prints_a_named_variable(command: str, ends: list[int]) -> bool:
     return False
 
 
+def _comment_starts(command: str, ends: list[int]) -> tuple[list[int], set[int]]:
+    close = ""
+    escapes = False
+    positions = []
+    unbalanced = set()
+    index = 0
+    seg = 0
+    past = 0
+    boundary = ends[0] if ends else len(command)
+    while index < len(command):
+        if index >= boundary:
+            if close:
+                unbalanced.add(seg)
+            close = ""
+            escapes = False
+            seg += 1
+            past += 1
+            boundary = ends[past] if past < len(ends) else len(command)
+        char = command[index]
+        if close:
+            if escapes and char == "\\":
+                index += 2
+                continue
+            if char == close:
+                close = ""
+        elif char == "'":
+            close, escapes = "'", False
+        elif char == '"':
+            close, escapes = '"', True
+        elif char == "$" and command[index + 1:index + 2] == "'":
+            close, escapes = "'", True
+            index += 1
+        elif char == "\\":
+            index += 1
+        elif char == "#" and command[index - 1:index] in (
+                "", " ", "\t", "\n", ";", "&", "|", "(", ")", "`"):
+            positions.append(index)
+            newline = command.find("\n", index)
+            index = len(command) if newline < 0 else newline
+            continue
+        index += 1
+    if close:
+        unbalanced.add(seg)
+    return positions, unbalanced
+
+
 def _secret_command(command: str, lines: list[int], ends: list[int]):
     length = len(command)
     tails = {name: [m.start() for m in tail.finditer(command)] for name, tail in _TAIL_OF_HEAD.items()}
     only_names = [m.start() for m in _ONLY_NAMES.finditer(command)]
+    comment_state: tuple[list[int], set[int]] | None = None
 
     def prints(match) -> bool:
+        nonlocal comment_state
         end = match.end()
         head = next((name for name in _TAIL_OF_HEAD if match.group(name) is not None), None)
         if head is not None:
             return _found_after(tails[head], end, _line_end(lines, end, length))
         if match.group("doppler") is not None:
-            return bool(_DOPPLER_DUMP.match(command, end)) or not _found_after(
-                only_names, end, _segment_end(ends, end, length))
+            if comment_state is None:
+                comment_state = _comment_starts(command, ends)
+            comments, unbalanced = comment_state
+            stop = _segment_end(ends, end, length)
+            index = bisect.bisect_left(comments, match.start("cmd"))
+            if index < len(comments) and comments[index] < stop:
+                stop = comments[index]
+            return bool(_DOPPLER_DUMP.match(command, end)) or (
+                bisect.bisect_right(ends, match.start("cmd")) in unbalanced) or not _found_after(
+                only_names, end, stop)
         return True
 
-    for match in _heads(_SECRET_COMMANDS, command):
+    seen = set()
+    anchors = [m.start() for m in _ANCHOR.finditer(command)]
+    position = 0
+    while match := _SECRET_COMMANDS.search(command, position):
+        end_of_prefix = match.start("cmd")
         if prints(match):
             return match
-        end_of_prefix = match.start("cmd")
-        inner = _SECRET_IN_PREFIX.search(command, match.start(), end_of_prefix)
-        while inner:
+        if end_of_prefix in seen:
+            position = end_of_prefix + 1
+            continue
+        seen.add(end_of_prefix)
+        stop = _line_end(lines, end_of_prefix, length)
+        inner = _SECRET_IN_PREFIX.search(command, match.start(), stop)
+        while inner is not None and inner.start() < end_of_prefix:
             if prints(inner):
                 return inner
-            inner = _SECRET_IN_PREFIX.search(command, inner.start() + 1, end_of_prefix)
+            inner = _SECRET_IN_PREFIX.search(command, inner.start() + 1, stop)
+        index = bisect.bisect_right(anchors, match.start())
+        anchor = anchors[index] if index < len(anchors) else length
+        position = anchor if anchor < end_of_prefix else end_of_prefix + 1
     return None
 
 
