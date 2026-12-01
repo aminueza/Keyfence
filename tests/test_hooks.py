@@ -660,6 +660,54 @@ def test_a_gcloud_release_track_word_does_not_hide_a_secret_command(command):
 
 
 @pytest.mark.parametrize("command", [
+    "env AWS_PROFILE=p aws secretsmanager get-secret-value --secret-id app",
+    "env -u X op read op://v/i/f",
+    "env -i PATH=/usr/bin gh auth token",
+    "env --unset=X op read op://v/i/f",
+    "env --unset X op read op://v/i/f",
+    "env --ignore-environment gh auth token",
+    "env -C /tmp aws secretsmanager get-secret-value --secret-id app",
+    "env --chdir /tmp aws secretsmanager get-secret-value --secret-id app",
+    "env -S 'aws secretsmanager get-secret-value'",
+    "env --split-string 'aws secretsmanager get-secret-value'",
+    "timeout 30 aws secretsmanager get-secret-value --secret-id app",
+    "timeout -s KILL 30 vault kv get secret/app",
+    "timeout --signal KILL 30 vault kv get secret/app",
+    "timeout --signal=KILL 30 vault kv get secret/app",
+    "timeout --kill-after 5 30 vault kv get secret/app",
+    "timeout --foreground 30 vault kv get secret/app",
+    "aws-vault exec prod -- aws secretsmanager get-secret-value --secret-id app",
+    "aws-vault exec --duration=1h prod -- aws secretsmanager get-secret-value --secret-id app",
+    "aws-vault exec --duration 1h prod -- aws secretsmanager get-secret-value --secret-id app",
+    "aws-vault exec -d 1h prod -- aws secretsmanager get-secret-value --secret-id app",
+    "aws-vault exec --no-session prod -- aws secretsmanager get-secret-value --secret-id app",
+    "aws-vault exec -n prod -- aws secretsmanager get-secret-value --secret-id app",
+    "aws-vault exec -t 123456 prod -- aws secretsmanager get-secret-value --secret-id app",
+    "aws-vault exec --mfa-token 123456 prod -- aws secretsmanager get-secret-value --secret-id app",
+    "aws-vault exec --mfa-token=123456 prod -- aws secretsmanager get-secret-value --secret-id app",
+    "aws-vault exec --prompt=osascript prod -- aws secretsmanager get-secret-value --secret-id app",
+    "aws-vault exec prod aws secretsmanager get-secret-value --secret-id app",
+    "aws-vault exec -n prod op read op://v/i/f",
+    "aws-vault exec --no-session prod gh auth token",
+    "aws-vault exec --no-session --region us-east-1 prod -- aws secretsmanager get-secret-value --secret-id app",
+    "doas aws secretsmanager get-secret-value --secret-id app",
+    "doas -u root aws secretsmanager get-secret-value --secret-id app",
+    "stdbuf -oL op read op://v/i/f",
+    "stdbuf -o L op read op://v/i/f",
+    "stdbuf --output=L op read op://v/i/f",
+    "stdbuf --output L op read op://v/i/f",
+    "OP_FORMAT=json op item get x",
+    "OP_FORMAT=json op --account a item get x",
+    "export OP_FORMAT=json && op item get x",
+    'env "OP_FORMAT=json" op item get x',
+    "export 'OP_FORMAT=json' && op item get x",
+])
+def test_a_command_wrapper_the_hook_does_not_know_does_not_hide_a_secret_command(command):
+    reason = hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+    assert reason and "keyfence blocked" in reason
+
+
+@pytest.mark.parametrize("command", [
     "gcloud beta secrets list", "gcloud alpha compute instances list", "gcloud beta auth list",
     "gcloud --project p beta secrets list", "gcloud beta secrets versions list",
 ])
@@ -673,6 +721,38 @@ def test_a_gcloud_track_word_between_two_option_runs_is_decided_quickly():
     started = time.perf_counter()
     hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
     assert time.perf_counter() - started < 1
+
+
+@pytest.mark.parametrize("command", [
+    "env FOO=1 python app.py", "timeout 30 make test", "stdbuf -oL cat notes.md", "doas ls",
+    "aws-vault exec prod -- ls", "OP_FORMAT=pretty op item get x", "op item get x",
+    "env -i /bin/true", "timeout -p make", "timeout", "doas -u root ls", "env -S ls",
+])
+def test_a_command_wrapper_on_an_ordinary_command_still_passes(command):
+    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}}) is None
+
+
+def test_many_chained_command_wrappers_are_decided_quickly():
+    for command in (
+        "env FOO=1 timeout 5 stdbuf -oL " * 4000 + "true",
+        "env " + "-u " * 400 + "true",
+        "timeout " + "-s 5 " * 400 + "true",
+        "env " + "-u A=1 " * 400 + "true",
+        "env -u " * 400 + "true",
+        "env " + "-u -i " * 400 + "true",
+        "timeout " + "--signal KILL " * 400 + "true",
+        "env " + "--unset X " * 400 + "true",
+        "aws-vault exec p -- " * 200 + "true",
+        "aws-vault exec a b c d e f g h -- " * 40 + "true",
+        "aws-vault exec a b c d e f g h " * 60 + "true",
+        "aws-vault exec x " * 200 + "true",
+        "aws-vault exec " * 200 + "true",
+        "aws-vault exec env " * 200 + "true",
+        "aws-vault exec sh -c " * 200 + "true",
+    ):
+        started = time.perf_counter()
+        hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+        assert time.perf_counter() - started < 1
 
 
 @pytest.mark.parametrize("piece", [" {aws -x", " (aws -x", " (kubectl -o", " (op ", " {op --a",
@@ -910,6 +990,15 @@ def test_plugin_guard_is_the_same_file_and_runs_standalone():
     assert done.returncode == 0
     done = subprocess.run([sys.executable, str(guard)], input="", capture_output=True, text=True)
     assert done.returncode == 2 and "could not read the tool call" in done.stderr
+
+
+# hooks.json runs guard.py with whatever python3 is on PATH, which is 3.9 on
+# macOS with the Command Line Tools and 3.10 on Ubuntu 22.04. A possessive
+# quantifier makes re.compile raise at import, and the hook then refuses every
+# tool call, so the file must stay inside what those interpreters parse.
+def test_the_plugin_guard_avoids_regex_features_newer_than_python_3_9():
+    source = (ROOT / "plugin" / "hooks" / "guard.py").read_text()
+    assert not re.search(r"[*+?}]\+", source)
 
 
 def _a_gitignore_pattern_matches(pattern, path):
