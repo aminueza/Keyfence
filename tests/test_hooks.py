@@ -309,6 +309,18 @@ def test_words_that_each_fit_are_refused_when_their_characters_add_up():
     assert reason and "characters" in reason and "character class" in reason
 
 
+def test_the_character_budget_takes_the_boundary_and_refuses_one_over(monkeypatch):
+    monkeypatch.setattr(hooks, "_BRACKET_EXPANSION_CHAR_BUDGET", 10)
+    assert hooks._bracket_expansion_size(".[ab]xxx") == 2
+    with pytest.raises(hooks._ExpansionTooWide):
+        hooks._bracket_expansion_size(".[ab]xxxx")
+
+
+def test_the_character_budget_counts_expanded_characters_not_bracket_syntax(monkeypatch):
+    monkeypatch.setattr(hooks, "_BRACKET_EXPANSION_CHAR_BUDGET", 12)
+    assert hooks._expand_bracket_classes(".[abcdef]") == [".a", ".b", ".c", ".d", ".e", ".f"]
+
+
 def test_a_word_past_the_expansion_limit_is_refused():
     word = "/tmp/" + "[abcdefghij]" * 5 + "/.env"
     with pytest.raises(hooks._ExpansionTooLarge):
