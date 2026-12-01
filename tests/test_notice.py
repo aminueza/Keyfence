@@ -102,6 +102,41 @@ def test_an_anthropic_body_without_messages_is_left_alone():
     assert add_notice(body, "api.anthropic.com", path="/v1/messages/batches") == body
 
 
+AZURE = "myres.services.ai.azure.com"
+
+
+@pytest.mark.parametrize("path", [
+    "/anthropic/v1/messages",
+    "/anthropic/v1/messages/count_tokens",
+    "/anthropic/v1/messages?api-version=2024-10-21",
+])
+def test_an_anthropic_path_on_another_host_gets_system(path):
+    body = json.dumps({"model": "claude-x", "max_tokens": 10,
+                       "messages": [{"role": "user", "content": "hi"}]})
+    out = load(add_notice(body, AZURE, path=path))
+    assert out["system"] == NOTICE
+    assert out["messages"] == [{"role": "user", "content": "hi"}]
+
+
+def test_a_path_that_only_ends_in_messages_is_not_an_anthropic_body():
+    body = json.dumps({"model": "gpt-x", "messages": [{"role": "user", "content": "hi"}]})
+    out = load(add_notice(body, AZURE, path="/v1/threads/thread_1/messages"))
+    assert "system" not in out
+    assert out["messages"][0] == {"role": "system", "content": NOTICE}
+
+
+def test_an_anthropic_path_on_another_host_without_a_messages_list_is_left_alone():
+    body = json.dumps({"model": "claude-x", "input": "hi"})
+    assert add_notice(body, AZURE, path="/anthropic/v1/messages") == body
+
+
+def test_openai_chat_on_azure_ai_foundry_still_gets_a_system_message():
+    body = json.dumps({"model": "gpt-x", "messages": [{"role": "user", "content": "hi"}]})
+    out = load(add_notice(body, AZURE, path="/openai/deployments/gpt-x/chat/completions"))
+    assert out["messages"][0] == {"role": "system", "content": NOTICE}
+    assert "system" not in out
+
+
 @pytest.mark.parametrize("host, path", [
     (VERTEX, "/v1/projects/p/locations/us-east5/endpoints/openapi/chat/completions"),
     ("generativelanguage.googleapis.com", "/v1beta/openai/chat/completions"),
