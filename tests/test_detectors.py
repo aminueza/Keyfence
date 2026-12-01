@@ -355,6 +355,41 @@ def test_generic_assignment_catches_quoted_keys(template):
     assert [(f.kind, f.value) for f in findings] == [("generic-assignment", ENV_SHORT)]
 
 
+@pytest.mark.parametrize("line", [
+    "app.config['SECRET_KEY'] = '{}'",
+    'os.environ["DB_PASSWORD"] = "{}"',
+    'ENV["API_TOKEN"] = "{}"',
+    'settings["password"] = "{}"',
+])
+def test_generic_assignment_catches_a_secret_set_through_a_subscript(line):
+    findings = scan(line.format(ENV_SHORT), config=NO_ENTROPY)
+    assert [(f.kind, f.value) for f in findings] == [("generic-assignment", ENV_SHORT)]
+
+
+@pytest.mark.parametrize("line", [
+    "[api-key]: https://docs.example.com/guides/api-key",
+    "[password]: https://example.com/account/reset",
+    "[^token]: Tokenization happens first.",
+    "const headers = { [apiKey]: 'placeholder-value' }",
+    '{row["token"]: "constant-label" for row in rows}',
+    "sessions[token] = 'authenticated'",
+    "cache[token] = user_record",
+    "env[DB_PASSWORD] = 'authenticated'",
+    'os.environ["PWD"] = "/home/u/proj@2"',
+    'config["password"] = get_password()',
+    'headers["token"] = token_value',
+])
+def test_generic_assignment_keeps_a_bracketed_name_that_holds_no_literal_secret(line):
+    assert scan(line, config=NO_ENTROPY) == []
+
+
+def test_generic_assignment_catches_a_secret_set_through_a_subscript_in_a_json_body():
+    body = json.dumps({"content": "os.environ['DB_PASSWORD'] = '" + ENV_SHORT + "'\n"})
+    findings = scan(body, config=NO_ENTROPY)
+    assert [(f.kind, f.value) for f in findings] == [("generic-assignment", ENV_SHORT)]
+    assert body[findings[0].start:findings[0].end] == ENV_SHORT
+
+
 def test_generic_assignment_keeps_an_ampersand_in_the_value_but_not_a_url_query():
     findings = scan(f"DB_PASSWORD=p&{ENV_SHORT}\n", config=NO_ENTROPY)
     assert [f.value for f in findings] == [f"p&{ENV_SHORT}"]
