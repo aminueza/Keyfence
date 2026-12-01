@@ -9,3 +9,6 @@
   `package*.json` and `ls src/c*` stay allowed. The `glob` and the `path` of a
   Grep call are read as globs even when they hold no `/` or `.`, so
   `credential?` and `kubeconfi?` are refused there (issue #277).
+- A glob that names ordinary files as easily as it names a secret is left
+  alone, so `ls .*`, `ls *.*`, `cat config.*` and `ls s*.py` stay allowed, and
+  the pattern argument of `grep`, `rg` and `git grep` is not read as a path.

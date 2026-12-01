@@ -6,9 +6,11 @@ import json
 import os
 import re
 import shutil
+import string
 import sys
 import sysconfig
 from collections.abc import Sequence
+from functools import lru_cache
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 
@@ -25,6 +27,16 @@ SENSITIVE_PATHS = (
 )
 SENSITIVE_DIRS = tuple(pattern[:-2] for pattern in SENSITIVE_PATHS if pattern.endswith("/*"))
 SAFE_NAMES = (".env.example", ".env.sample", ".env.template", ".env.dist", "*.pub", "mitmproxy-ca-cert.pem")
+ORDINARY_NAMES = (
+    "main", "app", "index", "data", "notes", "src", "test", "docs", "build", "dist", "utils",
+    "scripts", "static", "templates", "common", "core", "client", "server", "config", "settings",
+    "Makefile", "Dockerfile", "LICENSE", "README", "CHANGELOG", "NOTICE",
+    "main.py", "app.py", "setup.py", "config.py", "settings.py", "utils.py", "core.py", "test_app.py",
+    "index.js", "common.js", "client.js", "package.json", "data.json", "notes.txt", "README.md",
+    "styles.css", "logo.svg", "photo.jpg", "report.pdf", "server.go", "main.rs", "notes.md",
+    ".gitignore", ".dockerignore", ".gitattributes", ".gitmodules", ".python-version", ".flake8",
+    ".coveragerc", ".pre-commit-config.yaml", ".gitkeep",
+)
 SAFE_ENV_NAMES = tuple(name for name in SAFE_NAMES if name.startswith(".env"))
 FILE_TOOLS = {"read", "edit", "write", "multiedit", "notebookedit"}
 GREP_TOOLS = {"grep"}
@@ -445,7 +457,7 @@ _POSIX_CLASS = {
     "space": " \t\n\v\f\r",
     "blank": " \t",
     "xdigit": "0123456789abcdefABCDEF",
-    "punct": "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~",
+    "punct": string.punctuation,
     "cntrl": "".join(chr(code) for code in range(32)) + "\x7f",
     "graph": "".join(chr(code) for code in range(33, 127)),
     "print": "".join(chr(code) for code in range(32, 127)),
@@ -456,7 +468,9 @@ _EVERY_CHAR = frozenset(chr(code) for code in range(32, 127))
 _CLASS_MEMBER_LIMIT = 4096
 _GLOB_STAR_LIMIT = 8
 _GLOB_STAR_TOTAL = 32
+_GLOB_NAME_LIMIT = 255
 _STAR = object()
+_ANY_NAME_CHAR = frozenset(_EVERY_CHAR - {"."})
 _CLASS_INNER_CLOSER = {"[:": ":]", "[.": ".]", "[=": "=]"}
 
 
@@ -530,7 +544,8 @@ def _class_at(component: str, index: int) -> tuple[frozenset[str], int] | None:
     return frozenset(_EVERY_CHAR - members if negated else members), end
 
 
-def _glob_atoms(component: str) -> list:
+@lru_cache(maxsize=4096)
+def _glob_atoms(component: str) -> tuple:
     atoms: list = []
     index = 0
     while index < len(component):
@@ -540,7 +555,7 @@ def _glob_atoms(component: str) -> list:
             index += 1
             continue
         if ch == "?":
-            atoms.append(frozenset())
+            atoms.append(_ANY_NAME_CHAR)
             index += 1
             continue
         if ch == "[":
@@ -549,16 +564,20 @@ def _glob_atoms(component: str) -> list:
                 atoms.append(frozenset(char.lower() for char in found[0]))
                 index = found[1] + 1
                 continue
+            atoms.extend(frozenset(ch.lower()) for ch in component[index:])
+            break
         atoms.append(frozenset(ch.lower()))
         index += 1
-    return atoms
+    return tuple(atoms)
 
 
 def _name_atoms(pattern: str) -> list:
     return [_STAR if ch == "*" else ch for ch in pattern.casefold()]
 
 
-_SENSITIVE_NAME_ATOMS = tuple(_name_atoms(pattern) for pattern in SENSITIVE_NAMES)
+@lru_cache(maxsize=8192)
+def _meets(component: str, pattern: str) -> bool:
+    return _can_meet(_glob_atoms(component), _name_atoms(pattern))
 
 
 def _can_meet(glob: list, name: list) -> bool:
@@ -591,35 +610,94 @@ def _glob_names_a_name(component: str) -> bool:
         return False
     if component.count("*") > _GLOB_STAR_TOTAL:
         return True
-    glob = _glob_atoms(component)
+    if len([atom for atom in _glob_atoms(component) if atom is not _STAR]) > _GLOB_NAME_LIMIT:
+        return False
+    if any(_meets(component, name) for name in ORDINARY_NAMES):
+        return False
     extension = component.startswith("*.")
-    return any(_can_meet(glob, name) for name in _SENSITIVE_NAME_ATOMS
-               if not extension or name[0] is _STAR)
+    suffix = component.endswith(".*")
+    return any(_meets(component, name) for name in SENSITIVE_NAMES
+               if (not extension or name.startswith("*")) and not (suffix and name.startswith("*")))
 
 
 def _glob_names_sensitive(word: str) -> bool:
     return any(any(ch in c for ch in "*?[") and _glob_names_a_name(c) for c in word.split("/"))
 
 
+_WORD_SPLIT_KEEP = re.compile(r"""([\s;&|()`<>"'=,:]+)""")
+_SEARCH_COMMANDS = frozenset(("grep", "egrep", "fgrep", "rg", "ag", "ack"))
+_WRAPPER_WORDS = frozenset(("sudo", "doas", "env", "command", "builtin", "eval", "exec", "time",
+                            "nice", "nohup", "xargs", "timeout", "stdbuf", "aws-vault", "sh",
+                            "bash", "zsh", "dash", "ksh"))
+_COMMAND_BOUNDARY = re.compile(r"[;|&\n`()]")
+_QUOTED_SPAN = re.compile(r"\"[^\"]*\"|'[^']*'")
+_IN_QUOTE_SPACE = "\x05"
+
+
+def _hold_quoted_spaces(text: str) -> str:
+    return _QUOTED_SPAN.sub(lambda m: m.group(0).replace(" ", _IN_QUOTE_SPACE).replace(
+        "\t", _IN_QUOTE_SPACE), text)
+
+
+
 def globs_naming_sensitive(command: str, bare_names: bool = False) -> list[str]:
-    masked = _mask_url_spans(command)
+    masked = _hold_quoted_spaces(_mask_url_spans(command))
     for opener, closer, mark_open, mark_close in (("[:", ":]", "\x01", "\x02"),
                                                  ("[=", "=]", "\x03", "\x04")):
         masked = masked.replace(opener, mark_open).replace(closer, mark_close)
     found: list[str] = []
-    for word in _WORD_SEPARATORS.split(masked):
-        if not word or word.startswith("-"):
+    parts = _WORD_SPLIT_KEEP.split(masked)
+    at_start = True
+    git_next = False
+    pattern_next = False
+    for position, part in enumerate(parts):
+        if not part:
             continue
-        if not bare_names and not any(c in word for c in "/._"):
+        if position % 2:
+            if _COMMAND_BOUNDARY.search(part):
+                at_start, git_next, pattern_next = True, False, False
             continue
-        if _is_url_remainder(word) or not any(c in word for c in "*?["):
+        if not bare_names:
+            low = part.lower()
+            quote = parts[position - 1][-1:] if position else ""
+            after = parts[position + 1][:1] if position + 1 < len(parts) else ""
+            quoted = quote in ("'", '"') and after == quote
+            if pattern_next:
+                if part.startswith("-"):
+                    continue
+                pattern_next = False
+                if quoted:
+                    continue
+            if git_next:
+                git_next = False
+                if low == "grep":
+                    pattern_next = True
+                    continue
+            elif at_start:
+                if low == "git":
+                    git_next, at_start = True, False
+                    continue
+                at_start = low in _WRAPPER_WORDS
+                if low in _SEARCH_COMMANDS:
+                    pattern_next = True
+                    continue
+        if not word_is_candidate(part, bare_names):
             continue
+        word = part.replace(_IN_QUOTE_SPACE, " ")
         for opener, closer, mark_open, mark_close in (("[:", ":]", "\x01", "\x02"),
                                                      ("[=", "=]", "\x03", "\x04")):
             word = word.replace(mark_open, opener).replace(mark_close, closer)
         if _glob_names_sensitive(word):
             found.append(word)
     return found
+
+
+def word_is_candidate(word: str, bare_names: bool) -> bool:
+    if word.startswith("-"):
+        return False
+    if not bare_names and not any(c in word for c in "/._"):
+        return False
+    return not _is_url_remainder(word) and any(c in word for c in "*?[")
 
 
 def paths_in_command(command: str) -> list[str]:
