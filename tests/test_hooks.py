@@ -912,6 +912,7 @@ def test_a_100_kb_line_of_command_starts_alone_is_decided_quickly(piece, refused
     "aws-vault exec a -- gh auth status; " * 4000,
     "sudo -n aws-vault exec gh auth status " * 4000,
     'doppler secrets --only-names --project "a;b" ' * 8000,
+    "; sudo -n aws-vault exec gh auth status " * 300 + ' "gh auth token"' * 32,
 ])
 def test_a_long_line_of_command_starts_does_not_hold_the_hook_past_its_timeout(command):
     started = time.perf_counter()

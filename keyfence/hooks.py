@@ -658,6 +658,7 @@ def _secret_command(command: str, lines: list[int], ends: list[int]):
     seen = set()
     printing = None
     starts: list[int] = []
+    readings = 0
     anchors = [m.start() for m in _ANCHOR.finditer(command)]
     position = 0
     while match := _SECRET_COMMANDS.search(command, position):
@@ -678,12 +679,13 @@ def _secret_command(command: str, lines: list[int], ends: list[int]):
             if printing is None:
                 printing = [m for m in _heads(_SECRET_IN_PREFIX, command) if prints(m)]
                 starts = [m.start() for m in printing]
-            first = bisect.bisect_right(starts, end_of_prefix)
-            for index in range(first, min(len(printing), first + _OPTION_LIMIT + 1)):
-                later = printing[index]
+            for later in printing[bisect.bisect_right(starts, end_of_prefix):]:
                 if later.start() >= stop:
                     break
-                if index == first + _OPTION_LIMIT or _READING.match(command, match.start(), later.start()):
+                if readings == _OPTION_LIMIT:
+                    return later
+                readings += 1
+                if _READING.match(command, match.start(), later.start()):
                     return later
         index = bisect.bisect_right(anchors, match.start())
         anchor = anchors[index] if index < len(anchors) else length
