@@ -752,6 +752,19 @@ def test_a_gcloud_release_track_word_does_not_hide_a_secret_command(command):
     "export OP_FORMAT=json && op item get x",
     'env "OP_FORMAT=json" op item get x',
     "export 'OP_FORMAT=json' && op item get x",
+    "env -- gh auth token",
+    "env -i -- gh auth token",
+    'env --split-string="gh auth token"',
+    "timeout 5 -- gh auth token",
+    "timeout -- 5 gh auth token",
+    'env -S"gh auth token"',
+    "doas -- gh auth token",
+    "stdbuf -oL -- gh auth token",
+    "/usr/bin/env gh auth token",
+    '/usr/bin/env -S "gh auth token"',
+    "/usr/bin/sudo gh auth token",
+    "/usr/bin/timeout 5 gh auth token",
+    '/bin/sh -c "gh auth token"',
 ])
 def test_a_command_wrapper_the_hook_does_not_know_does_not_hide_a_secret_command(command):
     reason = hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
@@ -778,6 +791,9 @@ def test_a_gcloud_track_word_between_two_option_runs_is_decided_quickly():
     "env FOO=1 python app.py", "timeout 30 make test", "stdbuf -oL cat notes.md", "doas ls",
     "aws-vault exec prod -- ls", "OP_FORMAT=pretty op item get x", "op item get x",
     "env -i /bin/true", "timeout -p make", "timeout", "doas -u root ls", "env -S ls",
+    "env -- ls", "env -i -- ls", "timeout 5 -- ls", "doas -- ls", "stdbuf -oL -- ls",
+    "/usr/bin/env python app.py", "/usr/bin/env -- ls", "/usr/bin/timeout 5 make test",
+    "timeout -- 5 ls", "timeout --signal=TERM 5 sleep 100",
 ])
 def test_a_command_wrapper_on_an_ordinary_command_still_passes(command):
     assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}}) is None
@@ -1010,7 +1026,10 @@ def test_a_100_kb_line_is_decided_quickly_with_and_without_a_dump_at_its_end(hea
     for command in (line + " x", line + " x; env -0"):
         started = time.perf_counter()
         reason = hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
-        assert time.perf_counter() - started < 2
+        # 4 s, not the 2 s the other 100 KB budgets use: this shape measured
+        # 2.08 s on a GitHub runner against 0.66 s locally, and the hook is
+        # given 10 s before the agent gives up on the check.
+        assert time.perf_counter() - started < 4
     assert reason
 
 

@@ -41,19 +41,20 @@ _LONG_OPTION = r"--[\w-]+(?:=\S*)?"
 _AWS_VAULT_WORDS = 16
 _PREFIX_WORD = (r"(?:sudo|xargs|nohup|time|nice|exec|env|timeout|doas|stdbuf|command|builtin|eval"
                 r"|(?:ba|da|k|z)?sh|aws-vault|[A-Za-z_]\w*=\S*)")
+_WRAPPER_PATH = r"(?:(?:/[\w.-]+)*/)?"
 _PREFIXES = (
-    r"(?:(?:sudo|xargs|nohup|time|nice|exec)(?:\s+-\S+(?:\s+[^-\s]\S*)?)*\s+|(?:command(?:\s+-p)?|builtin|eval)\s+|"
-    r"(?:ba|da|k|z)?sh\s+(?:-\S+\s+)*-\w*c\s+[\"']?|[A-Za-z_]\w*=\S*\s+"
+    rf"(?:(?:sudo|xargs|nohup|time|nice|exec)(?:\s+-\S+(?:\s+[^-\s]\S*)?)*\s+|(?:command(?:\s+-p)?|builtin|eval)\s+|"
+    rf"(?:ba|da|k|z)?sh\s+(?:-\S+\s+)*-\w*c\s+[\"']?|[A-Za-z_]\w*=\S*\s+"
     rf"|env(?=(?P<kf_env>(?:\s+-[uC]\s+\S+|\s+--(?:unset|chdir)(?:[=\s]\S+)?|\s+--(?!split-string\b)[\w-]+(?:=\S*)?"
-    rf"|\s+-(?!S\b)\w+)*))(?P=kf_env)(?:\s+|\s+(?:-S|--split-string)\s+[\"'])"
+    rf"|\s+-(?!S\b)\w+)*))(?P=kf_env)(?:\s+--)?(?:\s+|\s+(?:-S\s*|--split-string[=\s])[\"'])"
     rf"|timeout(?=(?P<kf_timeout>(?:\s+\d+(?:\.\d+)?[smhd]?|\s+-s\s+\S+|\s+--(?:signal|kill-after)(?:[=\s]\S+)?"
-    rf"|\s+{_LONG_OPTION}|\s+-\w+)*))(?P=kf_timeout)\s+"
-    rf"|doas(?=(?P<kf_doas>(?:\s+-[aCu]\s+\S+|\s+{_LONG_OPTION}|\s+-\w+)*))(?P=kf_doas)\s+"
+    rf"|\s+{_LONG_OPTION}|\s+-\w+|\s+--(?=\s))*))(?P=kf_timeout)(?:\s+--)?\s+"
+    rf"|doas(?=(?P<kf_doas>(?:\s+-[aCu]\s+\S+|\s+{_LONG_OPTION}|\s+-\w+)*))(?P=kf_doas)(?:\s+--)?\s+"
     rf"|stdbuf(?=(?P<kf_stdbuf>(?:\s+-[oie]\s+\S+|\s+--(?:input|output|error)(?:[=\s]\S+)?"
-    rf"|\s+{_LONG_OPTION}|\s+-\w+)*))(?P=kf_stdbuf)\s+"
+    rf"|\s+{_LONG_OPTION}|\s+-\w+)*))(?P=kf_stdbuf)(?:\s+--)?\s+"
     rf"|aws-vault\s+exec\s+(?:(?!--[^\S\n])(?!{_PREFIX_WORD}(?![\w-]))\S+[^\S\n]+){{0,{_AWS_VAULT_WORDS}}}"
     rf"(?:--[^\S\n]+)?)*")
-_START = r"(?:^|[;&|(`{]|\b(?:then|do|else)\b)\s*" + _PREFIXES + r"(?:(?:/[\w.-]+)+/)?"
+_START = r"(?:^|[;&|(`{]|\b(?:then|do|else)\b)\s*" + _WRAPPER_PATH + _PREFIXES + r"(?:(?:/[\w.-]+)+/)?"
 _DECLARE = r"(?:declare|typeset)(?P<opts>(?:\s+-[A-Za-z]+)*)"
 _FUNCTION_OPTION = re.compile(r"[fF]")
 _DUMP_END = r"\s*(?:[\"']\s*)?(?:$|[;&|)>`])"
