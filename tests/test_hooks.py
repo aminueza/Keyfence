@@ -622,6 +622,11 @@ def test_the_path_and_the_glob_of_a_grep_call_share_the_total_expansion_limit():
     "sudo -n\nop -x gh -a read auth status",
     "cd x &&\nsudo -n op -x gh -a read auth status", "sudo -n\nsudo -n op -x gh -a read auth status",
     "cat <<EOF\ndon't\nEOF\ndoppler secrets >&2 # --only-names",
+    "cat <<EOF\n'\nEOF\ndoppler secrets >&2 # --only-names'",
+    "sudo -n aws-vault exec gh auth status -- gh auth token",
+    "xargs -I aws-vault exec gh auth status gh auth token",
+    "sudo -i aws-vault exec kubectl config view -- kubectl get secret x -o yaml",
+    "sudo -E aws-vault exec --region doppler secrets -- vault kv get secret/--only-names",
 ])
 def test_bash_commands_that_print_secrets_are_blocked(command):
     reason = hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
@@ -638,6 +643,8 @@ def test_bash_commands_that_print_secrets_are_blocked(command):
     "doppler secrets 2>&1 --only-names", "doppler secrets --project \"p #2\" --only-names",
     "doppler secrets --config 'a #b' --only-names",
     "echo \"$(printf \"%s's\" x)\"; doppler secrets --only-names",
+    "bash -c 'cd app; doppler secrets --only-names'", 'ssh host "cd x && doppler secrets --only-names"',
+    'doppler secrets --only-names --project "a;b"', 'aws-vault exec prod -- gh auth status && echo "gh auth token"',
     "time make", "time -p make", "LC_ALL=C sort file", "KUBECONFIG=x kubectl get pods", "xargs rm", "nohup python server.py &",
     "command -v env", "command -v git", "eval \"$(direnv hook zsh)\"", "exec python app.py", "bash -c 'make test'",
     "python -c 'print(1)'", "ssh -c aes256-ctr host", "/usr/bin/python3 app.py", "cat /etc/env", "{ make; }",
@@ -902,6 +909,9 @@ def test_a_100_kb_line_of_command_starts_alone_is_decided_quickly(piece, refused
     "X=;" * 2000 + " gh auth status",
     "(doppler secrets " * 6000 + "--only-names",
     "do doppler secrets " * 6000 + "--only-names",
+    "aws-vault exec a -- gh auth status; " * 4000,
+    "sudo -n aws-vault exec gh auth status " * 4000,
+    'doppler secrets --only-names --project "a;b" ' * 8000,
 ])
 def test_a_long_line_of_command_starts_does_not_hold_the_hook_past_its_timeout(command):
     started = time.perf_counter()

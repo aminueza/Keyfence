@@ -98,6 +98,8 @@ _SECRET_BODY = (
 )
 _SECRET_COMMANDS = re.compile(_START + r"(?P<cmd>" + _SECRET_BODY + r")\b", re.IGNORECASE | re.MULTILINE)
 _SECRET_IN_PREFIX = re.compile(r"(?P<cmd>(?<![\w-])(?:" + _SECRET_BODY + r"))\b", re.IGNORECASE)
+_READING = re.compile(_START + r"\Z", re.IGNORECASE | re.MULTILINE)
+_AWS_VAULT = re.compile(r"aws-vault", re.IGNORECASE)
 _WITH_DECRYPTION = re.compile(r"--with-decryption", re.IGNORECASE)
 _DOPPLER_DUMP = re.compile(r"\s+(?:download|get)\b", re.IGNORECASE)
 _ONLY_NAMES = re.compile(r"--only-names", re.IGNORECASE)
@@ -579,7 +581,7 @@ def _prints_a_named_variable(command: str, ends: list[int]) -> bool:
     return False
 
 
-def _comment_starts(command: str, ends: list[int]) -> tuple[list[int], set[int]]:
+def _comment_starts(command: str, ends: list[int], restart: bool) -> tuple[list[int], set[int]]:
     close = ""
     escapes = False
     positions = []
@@ -589,7 +591,7 @@ def _comment_starts(command: str, ends: list[int]) -> tuple[list[int], set[int]]
     past = 0
     boundary = ends[0] if ends else len(command)
     while index < len(command):
-        if index >= boundary:
+        if restart and index >= boundary:
             if close:
                 unbalanced.add(seg)
             close = ""
@@ -639,7 +641,10 @@ def _secret_command(command: str, lines: list[int], ends: list[int]):
             return _found_after(tails[head], end, _line_end(lines, end, length))
         if match.group("doppler") is not None:
             if comment_state is None:
-                comment_state = _comment_starts(command, ends)
+                per_command = _comment_starts(command, ends, True)
+                whole_line = _comment_starts(command, ends, False)
+                comment_state = (sorted(set(per_command[0] + whole_line[0])),
+                                 per_command[1] if whole_line[1] else set())
             comments, unbalanced = comment_state
             stop = _segment_end(ends, end, length)
             index = bisect.bisect_left(comments, match.start("cmd"))
@@ -651,6 +656,8 @@ def _secret_command(command: str, lines: list[int], ends: list[int]):
         return True
 
     seen = set()
+    printing = None
+    starts: list[int] = []
     anchors = [m.start() for m in _ANCHOR.finditer(command)]
     position = 0
     while match := _SECRET_COMMANDS.search(command, position):
@@ -667,6 +674,17 @@ def _secret_command(command: str, lines: list[int], ends: list[int]):
             if prints(inner):
                 return inner
             inner = _SECRET_IN_PREFIX.search(command, inner.start() + 1, stop)
+        if _AWS_VAULT.search(command, match.start(), end_of_prefix):
+            if printing is None:
+                printing = [m for m in _heads(_SECRET_IN_PREFIX, command) if prints(m)]
+                starts = [m.start() for m in printing]
+            first = bisect.bisect_right(starts, end_of_prefix)
+            for index in range(first, min(len(printing), first + _OPTION_LIMIT + 1)):
+                later = printing[index]
+                if later.start() >= stop:
+                    break
+                if index == first + _OPTION_LIMIT or _READING.match(command, match.start(), later.start()):
+                    return later
         index = bisect.bisect_right(anchors, match.start())
         anchor = anchors[index] if index < len(anchors) else length
         position = anchor if anchor < end_of_prefix else end_of_prefix + 1
