@@ -521,6 +521,7 @@ _OPTION_DUMPS = re.compile(
     _START + r"[\"']?(?:env[\"']?" + _nothing_but(_ENV_WORD)
     + r"|printenv[\"']?" + _nothing_but(_PRINTENV_WORD) + r")", re.MULTILINE)
 _SEGMENT_END = re.compile(r"[;|\n]|(?<!>)&(?!>)")
+_SUBSTITUTION_END = re.compile(r"[)`]")
 _ANCHOR = re.compile(r"[;&|(`{\n]|\b(?:then|do|else)\b", re.IGNORECASE)
 _GH_AUTH_STATUS = re.compile(_START + r"gh\s+auth\s+status\b", re.IGNORECASE)
 _OP_FORMAT_JSON = re.compile(r"(?<![\w])OP_FORMAT=(?:[\"'])?json(?:[\"'])?(?!\w)", re.IGNORECASE)
@@ -650,6 +651,9 @@ def _secret_command(command: str, lines: list[int], ends: list[int]):
             index = bisect.bisect_left(comments, match.start("cmd"))
             if index < len(comments) and comments[index] < stop:
                 stop = comments[index]
+            redirect = command.find("&", end, stop)
+            if redirect != -1 and (closed := _SUBSTITUTION_END.search(command, redirect, stop)):
+                stop = closed.start()
             return bool(_DOPPLER_DUMP.match(command, end)) or (
                 bisect.bisect_right(ends, match.start("cmd")) in unbalanced) or not _found_after(
                 only_names, end, stop)

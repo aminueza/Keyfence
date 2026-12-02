@@ -623,6 +623,8 @@ def test_the_path_and_the_glob_of_a_grep_call_share_the_total_expansion_limit():
     "cd x &&\nsudo -n op -x gh -a read auth status", "sudo -n\nsudo -n op -x gh -a read auth status",
     "cat <<EOF\ndon't\nEOF\ndoppler secrets >&2 # --only-names",
     "cat <<EOF\n'\nEOF\ndoppler secrets >&2 # --only-names'",
+    "echo $(doppler secrets 2>&1) --only-names", "echo $(doppler secrets >&2) --only-names",
+    "echo `doppler secrets >&2` --only-names", "x=$(doppler secrets 2>&1) --only-names",
     "sudo -n aws-vault exec gh auth status -- gh auth token",
     "xargs -I aws-vault exec gh auth status gh auth token",
     "sudo -i aws-vault exec kubectl config view -- kubectl get secret x -o yaml",
