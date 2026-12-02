@@ -235,6 +235,8 @@ def test_a_glob_that_only_the_shell_can_resolve_is_refused(command):
     "jq '.[] | .e*' f.json",
     "cat <<EOF\nit's\nEOF\nls .*",
     "echo \"it's\"; ls .*",
+    "echo $'it\\'s' ; ls .*",
+    "ls -d */ # list dirs id_*",
 ])
 def test_a_glob_that_cannot_reach_a_secret_file_is_allowed(command):
     assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}}) is None
@@ -276,6 +278,9 @@ def test_the_pattern_of_a_search_command_is_not_read_as_a_file_glob(command):
     "rg -g'.en?' x",
     "rg --glob='.en?' x",
     "grep -f '.en?' x",
+    "grep -r --inc '.en?' '' .",
+    "grep -r --incl='.en?' x .",
+    "rg --foo='.en?' x",
 ])
 def test_a_word_that_the_search_command_expands_itself_is_not_read_as_its_pattern(command):
     assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
@@ -287,6 +292,13 @@ def test_a_word_that_the_search_command_expands_itself_is_not_read_as_its_patter
     "# it's\ncat .en?\n# it's",
     "cat <<X\nit's\nX\ncat .en?\necho '",
     "cat <<-X\n\tit's\n\tX\ncat .en?",
+    "echo `#x` ; cat .en?",
+    "echo $'\\'' ; cat .en? ; echo $'\\''",
+    "bash <<EOF\ncat \".en\"?\nEOF",
+    "bash <<'EOF'\ncat .\\en?\nEOF",
+    "bash <<'EOF'\ncat '.en'?\nEOF",
+    "x=$((1<<2))\ncat \".en\"?",
+    "cat <<'a\\b'\nhi\na\\b\ncat \".en\"?",
 ])
 def test_a_quote_that_the_shell_does_not_pair_does_not_hide_a_command(command):
     assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
@@ -357,6 +369,14 @@ def test_many_globs_are_decided_quickly():
         decision = hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
         assert time.perf_counter() - started < 2.0, command[:40]
         assert bool(decision) is refused, command[:40]
+
+
+def test_a_long_file_written_through_a_heredoc_is_allowed_quickly():
+    command = "cat > a.ts <<'EOF'\n" + "".join(
+        f"const v{i} = user{i}?.profile?.name ?? items{i}[i].title;\n" for i in range(2000)) + "EOF\n"
+    started = time.perf_counter()
+    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}}) is None
+    assert time.perf_counter() - started < 2.0
 
 
 def test_too_many_wildcards_are_refused_as_too_slow_to_check():

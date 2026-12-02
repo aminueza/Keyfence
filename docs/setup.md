@@ -285,8 +285,15 @@ glob, so `.env*`, `.env?`, `{.env,.env.local}` and `.en[v]` are refused like
 without spelling its whole name out. A `*` counts when it stands for a short
 run inside one name, not for a whole extension: `*.json`, `*.yaml`,
 `package*.json` and `ls src/c*` are allowed, while `cat docs/secret?.yaml`,
-`cat *d_rsa` and `cat x/*ecrets.json` are refused. Commands that print
-secrets are refused as well:
+`cat *d_rsa` and `cat x/*ecrets.json` are refused. A word is read as the
+shell reads it: quotes and backslashes inside it do not hide the glob
+(`cat .e"n"?`), and a quote only pairs with the quote the shell pairs it
+with, so an escaped quote, a comment or a heredoc cannot hide a command.
+The pattern of `grep`, `rg`, `ag`, `ack` and `git grep` is not read as a
+path, but a glob that the command expands itself is (`--include`, `-g`,
+`--glob`, `-G` and the paths of `git grep`). A command with so many
+wildcards that checking them would take too long is refused. Commands that
+print secrets are refused as well:
 `env` and `printenv`, alone or followed only by options, and `env`
 followed only by options and `NAME=value` settings (`env -0`,
 `env -u HOME`, `env FOO=1` and `printenv --null` are refused; `env -u HOME

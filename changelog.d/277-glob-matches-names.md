@@ -12,3 +12,6 @@
 - A glob that names ordinary files as easily as it names a secret is left
   alone, so `ls .*`, `ls *.*`, `cat config.*` and `ls s*.py` stay allowed, and
   the pattern argument of `grep`, `rg` and `git grep` is not read as a path.
+  A glob that the search command expands itself (`--include`, `-g`) is still
+  read, quotes and backslashes inside a word do not hide a glob, and an
+  escaped quote, a comment or a heredoc no longer hides a command.

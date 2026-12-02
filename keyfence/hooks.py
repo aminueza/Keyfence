@@ -470,7 +470,7 @@ _CLASS_MEMBER_LIMIT = 4096
 _GLOB_STAR_LIMIT = 8
 _GLOB_STAR_TOTAL = 32
 _GLOB_NAME_LIMIT = 255
-_GLOB_ATOM_BUDGET = 10000
+_GLOB_STEP_BUDGET = 600_000
 _STAR = object()
 _ANY_NAME_CHAR = frozenset(_EVERY_CHAR - {"."})
 _CLASS_INNER_CLOSER = {"[:": ":]", "[.": ".]", "[=": "=]"}
@@ -578,14 +578,19 @@ def _name_atoms(pattern: str) -> list:
 
 
 @lru_cache(maxsize=8192)
-def _meets(component: str, pattern: str) -> bool:
-    return _can_meet(_glob_atoms(component), _name_atoms(pattern))
+def _meets(component: str, pattern: str) -> tuple[bool, int]:
+    glob = _glob_atoms(component)
+    if _STAR not in glob:
+        return _meet_without_stars(glob, pattern), len(glob) // 16 + 1
+    return _can_meet(glob, _name_atoms(pattern))
 
 
-def _can_meet(glob: list, name: list) -> bool:
+def _can_meet(glob: tuple, name: list) -> tuple[bool, int]:
     seen: dict[tuple[int, int], bool] = {}
+    steps = [0]
 
     def walk(i: int, j: int) -> bool:
+        steps[0] += 1
         if i == len(glob) and j == len(name):
             return True
         if (i, j) in seen:
@@ -604,30 +609,67 @@ def _can_meet(glob: list, name: list) -> bool:
         seen[(i, j)] = found
         return found
 
-    return walk(0, 0)
+    return walk(0, 0), steps[0]
 
 
-def _glob_names_a_name(component: str, spent: list[int]) -> bool:
+class _Budget:
+    def __init__(self) -> None:
+        self.steps = 0
+        self.decided: dict[str, bool] = {}
+
+    def meets(self, component: str, pattern: str) -> bool:
+        found, steps = _meets(component, pattern)
+        self.steps += steps
+        if self.steps > _GLOB_STEP_BUDGET:
+            raise _GlobBudgetSpent
+        return found
+
+
+@lru_cache(maxsize=256)
+def _name_pieces(pattern: str) -> tuple[str, ...]:
+    return tuple(pattern.casefold().split("*"))
+
+
+def _meet_without_stars(glob: list, pattern: str) -> bool:
+    def fits(at: int, piece: str) -> bool:
+        return all(not glob[at + k] or char in glob[at + k] for k, char in enumerate(piece))
+
+    pieces = _name_pieces(pattern)
+    if len(pieces) == 1:
+        return len(glob) == len(pattern) and fits(0, pieces[0])
+    first, middle, last = pieces[0], pieces[1:-1], pieces[-1]
+    end = len(glob) - len(last) - (1 if pattern.endswith(".*") else 0)
+    if end < len(first) or not fits(0, first) or not fits(len(glob) - len(last), last):
+        return False
+    at = len(first)
+    for piece in middle:
+        at = next((start for start in range(at, end - len(piece) + 1) if fits(start, piece)), -1)
+        if at == -1:
+            return False
+        at += len(piece)
+    return True
+
+
+def _glob_names_a_name(component: str, budget: _Budget) -> bool:
     if all(ch == "*" for ch in component):
         return False
     if component.count("*") > _GLOB_STAR_TOTAL:
         return True
-    atoms = _glob_atoms(component)
-    if len([atom for atom in atoms if atom is not _STAR]) > _GLOB_NAME_LIMIT:
+    if len([atom for atom in _glob_atoms(component) if atom is not _STAR]) > _GLOB_NAME_LIMIT:
         return False
-    spent[0] += len(atoms)
-    if spent[0] > _GLOB_ATOM_BUDGET:
-        raise _GlobBudgetSpent
-    if any(_meets(component, name) for name in ORDINARY_NAMES):
-        return False
+    if component in budget.decided:
+        return budget.decided[component]
     extension = component.startswith("*.")
     suffix = component.endswith(".*")
-    return any(_meets(component, name) for name in SENSITIVE_NAMES
-               if (not extension or name.startswith("*")) and not (suffix and name.startswith("*")))
+    named = (any(budget.meets(component, name) for name in SENSITIVE_NAMES
+                 if (not extension or name.startswith("*")) and not (suffix and name.startswith("*")))
+             and not any(budget.meets(component, name) for name in ORDINARY_NAMES))
+    budget.decided[component] = named
+    return named
 
 
-def _glob_names_sensitive(word: str, spent: list[int]) -> bool:
-    return any(any(ch in c for ch in "*?[") and _glob_names_a_name(c, spent) for c in word.split("/"))
+def _glob_names_sensitive(word: str, budget: _Budget) -> bool:
+    return any(any(ch in c for ch in "*?[") and _glob_names_a_name(c, budget) for c in word.split("/"))
 
 
 class _GlobBudgetSpent(Exception):
@@ -635,17 +677,17 @@ class _GlobBudgetSpent(Exception):
 
 
 _GLOB_BUDGET_REFUSAL = (
-    f"keyfence blocked this command: its wildcards hold more than {_GLOB_ATOM_BUDGET} "
-    "characters, so deciding whether one names a secret file would take too long to be "
-    "a guard. Name the files, or use fewer wildcards.")
+    "keyfence blocked this command: it holds so many wildcards that deciding whether one "
+    "names a secret file would take too long to be a guard. Name the files, or use fewer wildcards.")
 _SHELL_TOKEN = re.compile(
-    r"(?P<comment>(?<![^\s;&|()`])#[^\n]*)"
+    r"(?P<comment>(?<![^\s;&|()`])#[^\n`]*)"
     r"|(?P<redirect>\d*[<>]+&?)"
-    r"|(?P<word>(?:\\.|'[^']*'|\"(?:\\.|[^\"\\])*\"|[^\s;&|()`<>'\"\\])+)"
+    r"|(?P<word>(?:\\.|\$'(?:\\.|[^'\\])*'|'[^']*'|\"(?:\\.|[^\"\\])*\"|[^\s;&|()`<>'\"\\])+)"
     r"|(?P<cut>[;&|()`\n])|[^\S\n]+|.", re.S)
-_QUOTE_PIECE = re.compile(r"'([^']*)'|\"((?:\\.|[^\"\\])*)\"|\\(.)", re.S)
+_QUOTE_PIECE = re.compile(r"\$'((?:\\.|[^'\\])*)'|'([^']*)'|\"((?:\\.|[^\"\\])*)\"|\\(.)", re.S)
+_ANSI_C_ESCAPE = re.compile(r"\\(.)", re.S)
 _DOUBLE_QUOTE_ESCAPE = re.compile(r"\\([\\\"$`\n])")
-_ALL_QUOTED = re.compile(r"(?:'[^']*'|\"(?:\\.|[^\"\\])*\")+", re.S)
+_ALL_QUOTED = re.compile(r"(?:\$'(?:\\.|[^'\\])*'|'[^']*'|\"(?:\\.|[^\"\\])*\")+", re.S)
 _WORD_PARTS = re.compile(r"[=,:]+")
 _ASSIGNMENT = re.compile(r"[A-Za-z_]\w*=")
 _SEARCH_DEPTH = 3
@@ -687,16 +729,19 @@ _SEARCH_OPTIONS = {
 def _unquote(raw: str) -> str:
     def piece(match: re.Match) -> str:
         if match.group(1) is not None:
-            return match.group(1)
+            return _ANSI_C_ESCAPE.sub(r"\1", match.group(1))
         if match.group(2) is not None:
-            return _DOUBLE_QUOTE_ESCAPE.sub(r"\1", match.group(2))
-        return match.group(3)
+            return match.group(2)
+        if match.group(3) is not None:
+            return _DOUBLE_QUOTE_ESCAPE.sub(r"\1", match.group(3))
+        return match.group(4)
     return _QUOTE_PIECE.sub(piece, raw)
 
 
 class _SearchArgs:
     def __init__(self, command: str):
         self.options = _SEARCH_OPTIONS[command]
+        self.abbreviations = command != "rg"
         self.pattern_seen = False
         self.options_done = False
         self.next_value = ""
@@ -718,12 +763,21 @@ class _SearchArgs:
             return None
         if text.startswith("--"):
             name, equals, value = text.partition("=")
-            return self._take(self.options.get(name), value, equals)
+            kind = self.options.get(name) or self._abbreviated(name)
+            if not kind:
+                return value or None
+            return self._take(kind, value, equals)
         for at, letter in enumerate(text[1:], 2):
             kind = self.options.get("-" + letter)
             if kind:
                 return self._take(kind, text[at:], text[at:])
         return None
+
+    def _abbreviated(self, name: str) -> str | None:
+        if not self.abbreviations:
+            return None
+        kinds = {kind for option, kind in self.options.items() if option.startswith(name) and option.startswith("--")}
+        return kinds.pop() if len(kinds) == 1 else None
 
     def _take(self, kind: str | None, value: str, attached: str) -> str | None:
         if not kind:
@@ -737,9 +791,10 @@ class _SearchArgs:
 
 
 def _scan_heredoc_bodies(masked: str, position: int, heredocs: list[tuple[str, bool]], bare_names: bool,
-                         found: list[str], spent: list[int]) -> int:
-    while heredocs:
-        delimiter, tabs = heredocs.pop(0)
+                         found: list[str], budget: _Budget) -> int:
+    pending = heredocs[:]
+    heredocs.clear()
+    for delimiter, tabs in pending:
         start = position
         while position < len(masked):
             end = masked.find("\n", position)
@@ -749,9 +804,10 @@ def _scan_heredoc_bodies(masked: str, position: int, heredocs: list[tuple[str, b
             if (line.lstrip("\t") if tabs else line) == delimiter:
                 break
         body = masked[start:position]
+        _scan_for_globs(body, bare_names, found, budget, _SEARCH_DEPTH)
         for quote in "'\"\\":
             body = body.replace(quote, " ")
-        _scan_for_globs(body, bare_names, found, spent, _SEARCH_DEPTH)
+        _scan_for_globs(body, bare_names, found, budget, _SEARCH_DEPTH)
     return min(position, len(masked))
 
 
@@ -761,11 +817,11 @@ def globs_naming_sensitive(command: str, bare_names: bool = False) -> list[str]:
                                                  ("[=", "=]", "\x03", "\x04")):
         masked = masked.replace(opener, mark_open).replace(closer, mark_close)
     found: list[str] = []
-    _scan_for_globs(masked, bare_names, found, [0], 0)
+    _scan_for_globs(masked, bare_names, found, _Budget(), 0)
     return found
 
 
-def _scan_for_globs(masked: str, bare_names: bool, found: list[str], spent: list[int], depth: int) -> None:
+def _scan_for_globs(masked: str, bare_names: bool, found: list[str], budget: _Budget, depth: int) -> None:
     at_start = True
     git_next = False
     redirect = ""
@@ -779,7 +835,7 @@ def _scan_for_globs(masked: str, bare_names: bool, found: list[str], spent: list
         if kind == "cut":
             at_start, git_next, redirect, search = True, False, "", None
             if token.group() == "\n" and heredocs:
-                position = _scan_heredoc_bodies(masked, position, heredocs, bare_names, found, spent)
+                position = _scan_heredoc_bodies(masked, position, heredocs, bare_names, found, budget)
             continue
         if kind == "redirect":
             redirect = token.group().lstrip("0123456789")
@@ -789,10 +845,10 @@ def _scan_for_globs(masked: str, bare_names: bool, found: list[str], spent: list
         raw = token.group()
         text = _unquote(raw)
         if depth < _SEARCH_DEPTH and '"' in raw and ("$(" in raw or "`" in raw):
-            _scan_for_globs(raw.replace('"', " "), bare_names, found, spent, depth + 1)
+            _scan_for_globs(raw.replace('"', " "), bare_names, found, budget, depth + 1)
         if redirect:
             if redirect == "<<" and depth < _SEARCH_DEPTH:
-                delimiter = _unquote(text)
+                delimiter = text
                 heredocs.append((delimiter.lstrip("-"), delimiter.startswith("-")))
             redirect = ""
         elif bare_names:
@@ -825,7 +881,7 @@ def _scan_for_globs(masked: str, bare_names: bool, found: list[str], spent: list
             for opener, closer, mark_open, mark_close in (("[:", ":]", "\x01", "\x02"),
                                                          ("[=", "=]", "\x03", "\x04")):
                 word = word.replace(mark_open, opener).replace(mark_close, closer)
-            if _glob_names_sensitive(word, spent):
+            if _glob_names_sensitive(word, budget):
                 found.append(word)
 
 
