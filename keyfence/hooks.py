@@ -470,7 +470,7 @@ _CLASS_MEMBER_LIMIT = 4096
 _GLOB_STAR_LIMIT = 8
 _GLOB_STAR_TOTAL = 32
 _GLOB_NAME_LIMIT = 255
-_GLOB_STEP_BUDGET = 600_000
+_GLOB_STEP_BUDGET = 150_000
 _STAR = object()
 _ANY_NAME_CHAR = frozenset(_EVERY_CHAR - {"."})
 _CLASS_INNER_CLOSER = {"[:": ":]", "[.": ".]", "[=": "=]"}
@@ -617,12 +617,52 @@ class _Budget:
         self.steps = 0
         self.decided: dict[str, bool] = {}
 
-    def meets(self, component: str, pattern: str) -> bool:
-        found, steps = _meets(component, pattern)
+    def charge(self, steps: int) -> None:
         self.steps += steps
         if self.steps > _GLOB_STEP_BUDGET:
             raise _GlobBudgetSpent
+
+    def meets(self, component: str, pattern: str) -> bool:
+        found, steps = _meets(component, pattern)
+        self.charge(steps)
         return found
+
+
+_ANY_MARK = "\x00"
+_EVERY_MARK = "\x01"
+
+
+def _name_regex_piece(pattern: str) -> str:
+    folded = pattern.casefold()
+    parts = []
+    for at, char in enumerate(folded):
+        if char == "*":
+            parts.append(".+" if at == len(folded) - 1 and folded[at - 1:at] == "." else ".*")
+        elif char == ".":
+            parts.append("[." + _EVERY_MARK + "]")
+        else:
+            parts.append("[" + re.escape(char) + _ANY_MARK + _EVERY_MARK + "]")
+    return "".join(parts)
+
+
+_SENSITIVE_REGEX = re.compile("|".join(_name_regex_piece(name) for name in SENSITIVE_NAMES), re.S)
+_ORDINARY_REGEX = re.compile("|".join(_name_regex_piece(name) for name in ORDINARY_NAMES), re.S)
+
+
+def _without_stars(atoms: tuple) -> str | None:
+    marks = []
+    for atom in atoms:
+        if atom is _STAR:
+            return None
+        if atom is _ANY_NAME_CHAR:
+            marks.append(_ANY_MARK)
+        elif not atom:
+            marks.append(_EVERY_MARK)
+        elif len(atom) == 1 and not atom & {_ANY_MARK, _EVERY_MARK}:
+            marks.extend(atom)
+        else:
+            return None
+    return "".join(marks)
 
 
 @lru_cache(maxsize=256)
@@ -659,6 +699,12 @@ def _glob_names_a_name(component: str, budget: _Budget) -> bool:
         return False
     if component in budget.decided:
         return budget.decided[component]
+    marked = _without_stars(_glob_atoms(component))
+    if marked is not None:
+        budget.charge(len(marked) // 16 + 1)
+        named = bool(_SENSITIVE_REGEX.fullmatch(marked)) and not _ORDINARY_REGEX.fullmatch(marked)
+        budget.decided[component] = named
+        return named
     extension = component.startswith("*.")
     suffix = component.endswith(".*")
     named = (any(budget.meets(component, name) for name in SENSITIVE_NAMES
@@ -805,9 +851,10 @@ def _scan_heredoc_bodies(masked: str, position: int, heredocs: list[tuple[str, b
                 break
         body = masked[start:position]
         _scan_for_globs(body, bare_names, found, budget, _SEARCH_DEPTH)
-        for quote in "'\"\\":
-            body = body.replace(quote, " ")
-        _scan_for_globs(body, bare_names, found, budget, _SEARCH_DEPTH)
+        if any(quote in body for quote in "'\"\\"):
+            for quote in "'\"\\":
+                body = body.replace(quote, " ")
+            _scan_for_globs(body, bare_names, found, budget, _SEARCH_DEPTH)
     return min(position, len(masked))
 
 

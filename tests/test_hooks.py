@@ -362,13 +362,24 @@ def test_many_globs_are_decided_quickly():
             ("cat ." + "[[::" * 5000, False),
             ("cat " + "[a" * 5000, False),
             ("cat " + "[" * 3000, False),
-            ("cat ./[" + "[:" * 6000 + "x]", False),
-            ("cat " + " ".join("./" + ("?" * 7 + "*") * 31 + "?" * 30 + "zq" + str(i) for i in range(350)), True),
-            ("cat " + " ".join("." + ("?" * 30 + "*") * 8 + str(i) for i in range(2000)), True)):
+            ("cat ./[" + "[:" * 6000 + "x]", False)):
         started = time.perf_counter()
         decision = hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
         assert time.perf_counter() - started < 2.0, command[:40]
         assert bool(decision) is refused, command[:40]
+
+
+@pytest.mark.parametrize("command", [
+    "cat " + " ".join("./" + ("?" * 7 + "*") * 31 + "?" * 30 + "zq" + str(i) for i in range(350)),
+    "cat " + " ".join("." + ("?" * 30 + "*") * 8 + str(i) for i in range(2000)),
+])
+def test_a_long_line_of_many_wildcard_words_is_refused_quickly(command):
+    started = time.perf_counter()
+    assert "would take too long" in hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+    # 4 s, as for the other 100 KB lines: the 500 KB line took 2.5 s on the
+    # Windows runner with coverage on, and the rules on main alone take 1.4 s
+    # of that locally under coverage. The hook is given 10 s.
+    assert time.perf_counter() - started < 4
 
 
 def test_a_long_file_written_through_a_heredoc_is_allowed_quickly():
@@ -376,7 +387,9 @@ def test_a_long_file_written_through_a_heredoc_is_allowed_quickly():
         f"const v{i} = user{i}?.profile?.name ?? items{i}[i].title;\n" for i in range(2000)) + "EOF\n"
     started = time.perf_counter()
     assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}}) is None
-    assert time.perf_counter() - started < 2.0
+    # 4 s: a 118 KB command, 2.4 s on the macOS runner with coverage on, and
+    # the rules on main alone take 1.3 s of that locally under coverage.
+    assert time.perf_counter() - started < 4
 
 
 def test_too_many_wildcards_are_refused_as_too_slow_to_check():
