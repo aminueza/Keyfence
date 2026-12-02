@@ -1038,6 +1038,22 @@ def test_a_flow_is_still_serialisable_after_a_websocket_restore(guard):
     assert len(buffer.getvalue()) > 100
 
 
+@pytest.mark.parametrize("held", [False, True])
+@pytest.mark.parametrize("delta", ['"\\ud83d x"', '1e400'])
+def test_a_websocket_frame_that_cannot_be_written_back_passes_as_it_came(guard, held, delta):
+    kf = guard("placeholder")
+    flow = make_ws_flow()
+    send_frame(kf, flow, json.dumps({"text": f"use {KEY} now"}))
+    token = next(iter(flow.metadata[MAPPING_KEY]))
+    if held:
+        send_frame(kf, flow, json.dumps({"type": "response.output_text.delta",
+                                         "delta": "a " + token[:9]}), from_client=False)
+    raw = '{"type":"response.output_text.delta","delta":' + delta + '}'
+    back = send_frame(kf, flow, raw, from_client=False)
+    assert not back.dropped
+    assert back.content == raw.encode()
+
+
 def test_a_top_level_json_array_websocket_frame_is_restored(guard):
     kf = guard("placeholder")
     flow = make_ws_flow()

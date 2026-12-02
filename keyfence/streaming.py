@@ -150,6 +150,7 @@ class Event:
             return self.raw
         try:
             body = json.dumps(self.obj, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+            body.encode("utf-8")
         except (TypeError, ValueError, UnicodeEncodeError):
             return self.raw
         if self.data_index is None:
