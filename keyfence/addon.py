@@ -81,6 +81,7 @@ class KeyFence:
         self._vault_mtime = 0.0
         self._env_vault = None
         self.stats = {"scanned": 0, "findings": 0, "suppressed": 0, "blocked": 0, "errors": 0, "canaries": 0}
+        self._restorers: dict[str, object] = {}
         if self._fixed:
             self._setup()
 
@@ -363,10 +364,19 @@ class KeyFence:
         mapping = flow.metadata.get(MAPPING_KEY)
         if not mapping or not message.is_text:
             return
-        restored = self._restore_body(message.text, mapping)
+        if parses_as_json(message.text):
+            restorer = self._restorers.get(flow.id)
+            if restorer is None:
+                restorer = self._restorers[flow.id] = SSERestorer(mapping)
+            restored = restorer.feed_frame(message.text, mapping)
+        else:
+            restored = self._restore_body(message.text, mapping)
         if restored != message.text:
             message.text = restored
             log.info("placeholders restored in a websocket frame")
+
+    def websocket_end(self, flow: http.HTTPFlow) -> None:
+        self._restorers.pop(flow.id, None)
 
     def _placeholder(self, value: str, mapping: dict[str, str]) -> str:
         digest = self.vault.placeholder_digest(value)

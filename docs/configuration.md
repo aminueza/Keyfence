@@ -145,7 +145,9 @@ never touched. Set `notice: false` to disable.
 - Responses that contain no placeholders are streamed without buffering.
 - When a request contains placeholders, keyfence sets
   `Accept-Encoding: identity` so the response can be rewritten as it
-  streams. Placeholders split across SSE events are still restored.
+  streams. Placeholders split across SSE events are still restored, and so
+  are placeholders split across WebSocket frames (see
+  [limitations.md](limitations.md)).
 - The vault file and the config file are reloaded when they change, so
   `import`, `add-secret`, `canary` and most edits to `config.yaml` take effect
   on a running proxy. The exceptions are the options mitmdump reads from its

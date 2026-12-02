@@ -81,16 +81,19 @@ real incidents. Out of scope:
   refuses continuation frames sees those as broken. The system prompt
   notice is added to request bodies only, so a model on a realtime
   connection receives the `[REDACTED:...]` markers with no explanation.
-  In `placeholder` mode each frame from the server is restored on its
-  own and relayed at once, so a placeholder split across frames reaches
-  the client as pieces of the token, not as the value. The `.done` frame
-  that ends the item carries the full text and is restored. Holding a
-  frame back would mean dropping it and injecting it again later, and
-  mitmproxy does not keep an injected frame in order with the frames the
-  server sends meanwhile.
+  In `placeholder` mode the frames of one connection are restored
+  together: a placeholder split across frames is cut at the frame
+  boundary and released in the frame that completes it, so the client
+  assembles the value. A frame is never held back, only cut, so a frame that
+  ends with the start of a placeholder and is the last one for that field
+  loses those characters. The `.done` frame that ends the item carries the
+  full text and is restored, which is what a client that reads the finished
+  item sees. Only a frame whose `type` ends in `.delta` continues a held
+  placeholder; a frame shaped any other way is restored on its own.
 - **Streams ending mid-placeholder.** If a streamed response ends in the
   middle of a placeholder, the last characters are passed through as they
-  are.
+  are. On a WebSocket the frame is cut at the boundary instead, so those
+  characters leave the deltas and only the `.done` frame carries them.
 - **Model behaviour.** keyfence controls what the model receives, not what
   it says. The system prompt notice reduces false alarms about redaction,
   but the model can still misread other parts of its context.
