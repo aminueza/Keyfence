@@ -29,11 +29,18 @@ MIN_SECRET_LENGTH = 8
 MAX_MIN_LENGTH = 256
 LOCK_TIMEOUT = 30.0
 LOCK_POLL = 0.1
+PBKDF2_ITERATIONS = 600_000
 _DIGEST = re.compile(r"^[0-9a-f]{64}$")
 
 
 def value_digest(salt: bytes, value: str) -> str:
-    return hmac.new(salt, value.encode("utf-8", errors="surrogateescape"), hashlib.sha256).hexdigest()
+    return hashlib.pbkdf2_hmac(
+        "sha256",
+        value.encode("utf-8", errors="surrogateescape"),
+        salt,
+        PBKDF2_ITERATIONS,
+        dklen=32,
+    ).hex()
 
 
 def _try_lock(handle) -> bool:
