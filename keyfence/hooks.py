@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import bisect
 import fnmatch
 import itertools
 import json
@@ -73,10 +74,15 @@ _DUMP_COMMANDS = re.compile(
     _START + r"(?:env|printenv|export(?:\s+-p)?|set|\"(?:env|printenv|set)\"|'(?:env|printenv|set)'|" + _DECLARE + r")" + _DUMP_END,
     re.MULTILINE)
 _SECRET_VAR = r"[A-Za-z_]*(?:SECRET|TOKEN|KEY|PASSWORD|PASSWD|CREDENTIAL)[A-Za-z_]*"
+_SECRET_VAR_REF = re.compile(r"\$\{?" + _SECRET_VAR + r"\b", re.IGNORECASE)
 _NAMED_DUMP = re.compile(
-    _START + r"(?:printenv\s+" + _SECRET_VAR + r"\b|(?:echo|printf)\b[^;&|\n]*\$\{?" + _SECRET_VAR + r"\b)|"
-    r"/proc/[^/\s]+/environ", re.IGNORECASE | re.MULTILINE)
-_HERESTRING_DUMP = re.compile(r"<<<(?!<)[^;&|\n]*\$\{?" + _SECRET_VAR + r"\b", re.IGNORECASE)
+    _START + r"(?:printenv\s+" + _SECRET_VAR + r"\b|(?P<echo>(?:echo|printf)\b))",
+    re.IGNORECASE | re.MULTILINE)
+_PROC_ENVIRON = re.compile(r"/proc/[^/\s]+/environ", re.IGNORECASE)
+_NEWLINE = re.compile(r"\n")
+_HERESTRING = re.compile(r"<<<(?!<)")
+_ECHO_WORD = re.compile(r"(?:echo|printf)\b", re.IGNORECASE)
+_PRINTENV_NAME = re.compile(r"printenv\s+" + _SECRET_VAR + r"\b", re.IGNORECASE)
 _OPTION_LIMIT = 32
 _SEGMENT_SCAN_LIMIT = 500
 _OPTION = r"\s+-[^\s=;&|]+(?:=[^\s;&|]*|\s+[^-\s;&|][^\s;&|]*)?"
@@ -88,21 +94,30 @@ _KUBECTL_DATA_FORMAT = (r"(?:(?:-o|--output)[\s=]*[\"']?"
 _GCLOUD_TRACK = rf"(?:\s+(?:alpha|beta)\b{_O})?"
 _KUBECTL_GET_SECRET = (rf"(?:{_O}\s+get\b{_O}\s+{_KUBECTL_SECRET}"
                        rf"|(?=[^;&|\n]{{0,{_SEGMENT_SCAN_LIMIT}}}\sget\b)(?=[^;&|\n<>]{{0,{_SEGMENT_SCAN_LIMIT}}}{_KUBECTL_SECRET_TYPE}))")
-_SECRET_COMMANDS = re.compile(
-    _START + r"(?P<cmd>"
-    rf"aws{_O}\s+secretsmanager\s+get-secret-value|aws{_O}\s+ssm\s+get-parameters?\b.*--with-decryption|"
+_SECRET_BODY = (
+    rf"aws{_O}\s+secretsmanager\s+get-secret-value|(?P<ssm>aws{_O}\s+ssm\s+get-parameters?)\b|"
     rf"aws{_O}\s+configure\s+(?:get\s+\S*(?:secret|token|key)|export-credentials)|"
     rf"aws{_O}\s+sts\s+(?:get-session-token|get-federation-token|assume-role\S*)|aws{_O}\s+ecr\s+get-login-password|"
     rf"op{_O}\s+read|op(?=[^\n]{{0,{_SEGMENT_SCAN_LIMIT}}}(?:--reveal|--format[= ]json|--fields)){_O}\s+item\s+get\b|"
-    rf"vault{_O}\s+(?:kv\s+get|read)|doppler{_O}\s+secrets(?:\s+(?:download|get)\b|(?![^;&|\n]*--only-names))|"
+    rf"vault{_O}\s+(?:kv\s+get|read)|(?P<doppler>doppler{_O}\s+secrets)\b|"
     rf"kubectl(?=[^\n]{{0,{_SEGMENT_SCAN_LIMIT}}}{_KUBECTL_DATA_FORMAT}){_KUBECTL_GET_SECRET}|"
-    rf"kubectl{_O}\s+config\s+view\b(?=.*--raw)|"
+    rf"(?P<configview>kubectl{_O}\s+config\s+view)\b|"
     rf"gcloud{_O}{_GCLOUD_TRACK}\s+secrets\s+versions\s+access|"
     rf"gcloud{_O}{_GCLOUD_TRACK}\s+auth\s+(?:application-default\s+)?print-(?:access|identity)-token|"
     rf"az{_O}\s+keyvault\s+secret\s+show|az{_O}\s+account\s+get-access-token|"
-    rf"gh{_O}\s+auth\s+(?:token|status\b(?=.*--show-token))|heroku{_O}\s+config(?::get)?|"
+    rf"(?P<ghstatus>gh{_O}\s+auth\s+status)\b|gh{_O}\s+auth\s+token|heroku{_O}\s+config(?::get)?|"
     rf"infisical{_O}\s+(?:secrets|export)|bw{_O}\s+(?:get|list\s+items)"
-    r")\b", re.IGNORECASE | re.MULTILINE)
+)
+_SECRET_COMMANDS = re.compile(_START + r"(?P<cmd>" + _SECRET_BODY + r")\b", re.IGNORECASE | re.MULTILINE)
+_SECRET_IN_PREFIX = re.compile(r"(?P<cmd>(?<![\w-])(?:" + _SECRET_BODY + r"))\b", re.IGNORECASE)
+_READING = re.compile(_START + r"\Z", re.IGNORECASE | re.MULTILINE)
+_AWS_VAULT = re.compile(r"aws-vault", re.IGNORECASE)
+_WITH_DECRYPTION = re.compile(r"--with-decryption", re.IGNORECASE)
+_DOPPLER_DUMP = re.compile(r"\s+(?:download|get)\b", re.IGNORECASE)
+_ONLY_NAMES = re.compile(r"--only-names", re.IGNORECASE)
+_RAW = re.compile(r"--raw", re.IGNORECASE)
+_SHOW_TOKEN = re.compile(r"--show-token", re.IGNORECASE)
+_TAIL_OF_HEAD = {"ssm": _WITH_DECRYPTION, "configview": _RAW, "ghstatus": _SHOW_TOKEN}
 _LONG_LINE = rf"(?=[^\n]{{{_SEGMENT_SCAN_LIMIT + 1}}})"
 _UNCHECKED_COMMANDS = re.compile(
     _START + r"(?P<cmd>"
@@ -1009,14 +1024,16 @@ _OPTION_DUMPS = re.compile(
     _START + r"[\"']?(?:env[\"']?" + _nothing_but(_ENV_WORD)
     + r"|printenv[\"']?" + _nothing_but(_PRINTENV_WORD) + r")", re.MULTILINE)
 _SEGMENT_END = re.compile(r"[;|\n]|(?<!>)&(?!>)")
+_SUBSTITUTION_END = re.compile(r"[)`]")
+_ANCHOR = re.compile(r"[;&|(`{\n]|\b(?:then|do|else)\b", re.IGNORECASE)
 _GH_AUTH_STATUS = re.compile(_START + r"gh\s+auth\s+status\b", re.IGNORECASE)
 _OP_FORMAT_JSON = re.compile(r"(?<![\w])OP_FORMAT=(?:[\"'])?json(?:[\"'])?(?!\w)", re.IGNORECASE)
 _OP_ITEM_GET = re.compile(r"(?<!\w)op" + _O + r"\s+item\s+get\b", re.IGNORECASE)
 _SHORT_OPTION_WITH_T = re.compile(r"[\s\"']-[a-su-z]*t", re.IGNORECASE)
 
 
-def _shows_the_gh_token(command: str) -> bool:
-    for segment in _SEGMENT_END.split(command):
+def _shows_the_gh_token(segments: list[str]) -> bool:
+    for segment in segments:
         if _SHORT_OPTION_WITH_T.search(segment):
             status = _GH_AUTH_STATUS.search(segment)
             if status and _SHORT_OPTION_WITH_T.search(segment, status.end()):
@@ -1028,17 +1045,173 @@ def _op_item_get_as_json(command: str) -> bool:
     return bool(_OP_FORMAT_JSON.search(command) and _OP_ITEM_GET.search(command))
 
 
+def _found_after(positions: list[int], start: int, stop: int) -> bool:
+    index = bisect.bisect_left(positions, start)
+    return index < len(positions) and positions[index] < stop
+
+
+def _heads(regex, command: str, use_end: bool = False):
+    position = 0
+    while match := regex.search(command, position):
+        yield match
+        position = match.end() if use_end else match.start() + 1
+
+
+def _segment_end(ends: list[int], start: int, length: int) -> int:
+    index = bisect.bisect_right(ends, start)
+    return ends[index] if index < len(ends) else length
+
+
+def _line_end(lines: list[int], start: int, length: int) -> int:
+    index = bisect.bisect_left(lines, start)
+    return lines[index] if index < len(lines) else length
+
+
+def _prints_a_named_variable(command: str, ends: list[int]) -> bool:
+    length = len(command)
+    refs = [m.start() for m in _SECRET_VAR_REF.finditer(command)]
+    for match in _heads(_NAMED_DUMP, command, use_end=True):
+        if not match.group("echo"):
+            return True
+        if _PRINTENV_NAME.search(command, match.start(), match.end()):
+            return True
+        word = _ECHO_WORD.search(command, match.start(), match.end())
+        start = word.end() if word else match.end()
+        if _found_after(refs, start, _segment_end(ends, match.end(), length)):
+            return True
+    for match in _HERESTRING.finditer(command):
+        if _found_after(refs, match.end(), _segment_end(ends, match.end(), length)):
+            return True
+    return False
+
+
+def _comment_starts(command: str, ends: list[int], restart: bool) -> tuple[list[int], set[int]]:
+    close = ""
+    escapes = False
+    positions = []
+    unbalanced = set()
+    index = 0
+    seg = 0
+    past = 0
+    boundary = ends[0] if ends else len(command)
+    while index < len(command):
+        if restart and index >= boundary:
+            if close:
+                unbalanced.add(seg)
+            close = ""
+            escapes = False
+            seg += 1
+            past += 1
+            boundary = ends[past] if past < len(ends) else len(command)
+        char = command[index]
+        if close:
+            if escapes and char == "\\":
+                index += 2
+                continue
+            if char == close:
+                close = ""
+        elif char == "'":
+            close, escapes = "'", False
+        elif char == '"':
+            close, escapes = '"', True
+        elif char == "$" and command[index + 1:index + 2] == "'":
+            close, escapes = "'", True
+            index += 1
+        elif char == "\\":
+            index += 1
+        elif char == "#" and command[index - 1:index] in (
+                "", " ", "\t", "\n", ";", "&", "|", "(", ")", "`"):
+            positions.append(index)
+            newline = command.find("\n", index)
+            index = len(command) if newline < 0 else newline
+            continue
+        index += 1
+    if close:
+        unbalanced.add(seg)
+    return positions, unbalanced
+
+
+def _secret_command(command: str, lines: list[int], ends: list[int]):
+    length = len(command)
+    tails = {name: [m.start() for m in tail.finditer(command)] for name, tail in _TAIL_OF_HEAD.items()}
+    only_names = [m.start() for m in _ONLY_NAMES.finditer(command)]
+    comment_state: tuple[list[int], set[int]] | None = None
+
+    def prints(match) -> bool:
+        nonlocal comment_state
+        end = match.end()
+        head = next((name for name in _TAIL_OF_HEAD if match.group(name) is not None), None)
+        if head is not None:
+            return _found_after(tails[head], end, _line_end(lines, end, length))
+        if match.group("doppler") is not None:
+            if comment_state is None:
+                per_command = _comment_starts(command, ends, True)
+                whole_line = _comment_starts(command, ends, False)
+                comment_state = (sorted(set(per_command[0] + whole_line[0])),
+                                 per_command[1] if whole_line[1] else set())
+            comments, unbalanced = comment_state
+            stop = _segment_end(ends, end, length)
+            index = bisect.bisect_left(comments, match.start("cmd"))
+            if index < len(comments) and comments[index] < stop:
+                stop = comments[index]
+            redirect = command.find("&", end, stop)
+            if redirect != -1 and (closed := _SUBSTITUTION_END.search(command, redirect, stop)):
+                stop = closed.start()
+            return bool(_DOPPLER_DUMP.match(command, end)) or (
+                bisect.bisect_right(ends, match.start("cmd")) in unbalanced) or not _found_after(
+                only_names, end, stop)
+        return True
+
+    seen = set()
+    printing = None
+    starts: list[int] = []
+    readings = 0
+    anchors = [m.start() for m in _ANCHOR.finditer(command)]
+    position = 0
+    while match := _SECRET_COMMANDS.search(command, position):
+        end_of_prefix = match.start("cmd")
+        if prints(match):
+            return match
+        if end_of_prefix in seen:
+            position = end_of_prefix + 1
+            continue
+        seen.add(end_of_prefix)
+        stop = _line_end(lines, end_of_prefix, length)
+        inner = _SECRET_IN_PREFIX.search(command, match.start(), stop)
+        while inner is not None and inner.start() < end_of_prefix:
+            if prints(inner):
+                return inner
+            inner = _SECRET_IN_PREFIX.search(command, inner.start() + 1, stop)
+        if _AWS_VAULT.search(command, match.start(), end_of_prefix):
+            if printing is None:
+                printing = [m for m in _heads(_SECRET_IN_PREFIX, command) if prints(m)]
+                starts = [m.start() for m in printing]
+            for later in printing[bisect.bisect_right(starts, end_of_prefix):]:
+                if later.start() >= stop:
+                    break
+                if readings == _OPTION_LIMIT:
+                    return later
+                readings += 1
+                if _READING.match(command, match.start(), later.start()):
+                    return later
+        index = bisect.bisect_right(anchors, match.start())
+        anchor = anchors[index] if index < len(anchors) else length
+        position = anchor if anchor < end_of_prefix else end_of_prefix + 1
+    return None
+
+
 def refusal_for_command(command: str) -> str | None:
     dump = [m for m in _DUMP_COMMANDS.finditer(command)
             if not _FUNCTION_OPTION.search(m.group("opts") or "")]
-    if (dump or _NAMED_DUMP.search(command) or _HERESTRING_DUMP.search(command)
+    ends = [m.end() for m in _SEGMENT_END.finditer(command)]
+    if (dump or _PROC_ENVIRON.search(command) or _prints_a_named_variable(command, ends)
             or ("env" in command and _OPTION_DUMPS.search(command))):
         return "it prints environment variables that hold the secrets keyfence protects"
-    if _shows_the_gh_token(command):
+    if _shows_the_gh_token(_SEGMENT_END.split(command)):
         return "`gh auth status -t` prints secret values"
     if _op_item_get_as_json(command):
         return "`OP_FORMAT=json op item get` prints secret values"
-    m = _SECRET_COMMANDS.search(command)
+    m = _secret_command(command, [m.start() for m in _NEWLINE.finditer(command)], ends)
     if m:
         return f"`{m.group('cmd')}` prints secret values"
     m = _UNCHECKED_COMMANDS.search(command)

@@ -319,9 +319,11 @@ The command is recognised at the start of a line, after `;`, `&&`, `||`,
 `command`, `eval`, `exec`, `xargs`, `nohup`, `time`, `nice`, `bash -c` and the
 like, a `VAR=value` assignment, or an absolute path to the binary, so
 `sudo env`, `nice env`, `LC_ALL=C env` and `/usr/bin/env` are refused like
-`env`. The command name may be quoted, so `"env"` is refused too. The
-hook reads up to 32 options and settings after `env` or `printenv`; a
-longer run is refused without reading on.
+`env`. The command name may be quoted, so `"env"` is refused too. The rules
+that look for a flag or a variable after a command word read each command on a
+line once, so a long line of many commands does not slow them down. The hook
+reads up to 32 options and settings after `env` or `printenv`; a longer run is
+refused without reading on.
 Listing names without values, such as `kubectl get secrets`, `gh secret
 list` or `doppler secrets --only-names`, is allowed. The refusal message
 tells the model to ask you instead or to use `keyfence import`.
