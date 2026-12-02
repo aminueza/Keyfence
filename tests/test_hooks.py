@@ -88,8 +88,310 @@ def test_paths_in_command_reports_the_word_and_the_name_without_the_glob():
     assert hooks.paths_in_command("cat .env") == [".env"]
 
 
-def test_a_glob_that_stands_in_for_a_character_of_the_name_is_not_recovered():
-    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": "cat ~/.aws/credential?"}}) is None
+def test_a_glob_that_stands_in_for_a_character_of_the_name_is_refused():
+    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": "cat ~/.aws/credential?"}})
+
+
+@pytest.mark.parametrize("command", [
+    "cat .en?",
+    "cat .e?v",
+    "cat .e*",
+    "cat creden*.json",
+    "cat creden?ials.json",
+    "cat id_*",
+    "cat id_rs?",
+    "cat .ssh/id_*",
+    "cat *.tfvars",
+    "cat secrets.*",
+    "cat service-account*.json",
+    "cat .en[!a]",
+    "cat .en[^a]",
+    "cat .en[[:alpha:]]",
+    "cat .en[u-\\w]",
+    "cat .en[]v]",
+    "cat ./[.]env",
+    "cat .[e]nv",
+    "cat .env.*",
+    "cat prod.en?",
+    "cat server.ke?",
+    "cat tls.pe?",
+    "cat prod.tfvar?",
+    "cat gcp-credential?.json",
+    "cat prod.en[!x]",
+    "cat secrets.yam?",
+    "cat id_ed2551?",
+    "cat service-account-x.jso?",
+    "cat x-credentials.jso?",
+    "cat pr*.en?",
+    "cat prod.en*",
+    "cat server.ke*",
+    "cat tls.pe*",
+    "cat prod.e*v",
+    "cat *.en?",
+    "cat *.pe?",
+    "cat *.ke?",
+    "cat *.tfvar?",
+    "cat *d_rsa",
+    "cat x/*ecrets.json",
+    "cat x/*redentials",
+    "cat x/*ubeconfig",
+    "cat ?d_rsa",
+    "cat docs/secret?.yaml",
+    "cat x/id[A-z]rs?",
+    "cat x/[A-z]netr?",
+    "cat CERT.PE[[:upper:]]",
+    "cat .en[\\]v]",
+    "cat .en[!\\]]",
+    "cat .git[a\\-c]credentials",
+    "cat .en[[.v.]]",
+    "cat .en[[=v=]]",
+    "cat .git[[.-.]]credentials",
+    "cat .en[[.a.]-z]",
+    "cat .en[a-[.z.]]",
+    "cat .en[[.ch.]]",
+    "cat .git[[.hyphen.]]credentials",
+    "grep = .en?",
+    "grep '' .en?",
+    "grep -c rg .en?",
+    "cat .npm*",
+    "cat .n*",
+    "cat rg .en?",
+    "cat grep ./.e*",
+    "head -50 ack .en?",
+    "cat git grep .en?",
+    "grep -v -eZZZ .en?",
+    "grep -veZZZ .en?",
+    "grep -v -e -q .en?",
+    "grep -v -- -q .en?",
+    "rg --hidden -g .en? -v ZZZ",
+    "grep -r --include .en? -v ZZZ .",
+    'grep foo ".e*"',
+    'cat .e"n"?',
+    'cat ".en"?',
+    "cat .\\en?",
+])
+def test_a_glob_that_only_the_shell_can_resolve_is_refused(command):
+    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+
+
+@pytest.mark.parametrize("command", [
+    "grep '[^a-z]' f.txt",
+    "sed 's/[[:space:]]//' f.txt",
+    "cat notes[1].md",
+    "cat .env.example",
+    "ls *.md",
+    "ls /proc/*/",
+    "cat **/*.ts",
+    "ls src/**",
+    "grep -r '[:alpha:]' src/",
+    "cat file[0-9].log",
+    "cat a[bc]d.txt",
+    "cat [[:space:]].txt",
+    "cat .env[[:alpha:]]",
+    "cat .env[[:punct:]]",
+    "cat .env[0-9]x",
+    "cat *.json",
+    "find . -name '*.json'",
+    "grep -r x --include=*.json .",
+    "cat package*.json",
+    "cat ./npmrc?",
+    "cat ./kubeconfig.yaml?",
+    "ls .*",
+    "ls -la .*",
+    "for f in .*; do echo $f; done",
+    "ls *.*",
+    "rm *.*",
+    "ls *.t*",
+    "cat config.*",
+    "cat settings.*",
+    "ls s*.py",
+    "ls src/c*",
+    "ls ~/.sshd*",
+    "cat notes*",
+    "cat **",
+    "cat *a*",
+    "cat *.yaml",
+    "cat *.pub",
+    "cat x/id[a-z]rs?",
+    "cat x/id_Ars?",
+    "ls ????.txt",
+    "ls ????.md",
+    "find . -name '????.csv'",
+    "ls docker-compose.*",
+    "ls .eslintrc.*",
+    "ls tsconfig.*",
+    "find . -name 'Dockerfile.*'",
+    "sed 's/old.*/new/' f.txt",
+    "awk '/error.*/' app.log",
+    'grep -rn --include=*.py "def test_.*" .',
+    'rg -t py "TODO.*" src',
+    'grep -e foo -e "bar.*" src',
+    "grep cred.* src",
+    "curl localhost:3000/api/items?key=abc",
+    "http :8000/items?key=x",
+    'grep -rn "from .*config import" .',
+    'rg "const api_?key =" src',
+    "sed -E 's/api_?key/apiKey/g' app.py",
+    "jq '.[] | .e*' f.json",
+    "cat <<EOF\nit's\nEOF\nls .*",
+    "echo \"it's\"; ls .*",
+    "echo $'it\\'s' ; ls .*",
+    "ls -d */ # list dirs id_*",
+])
+def test_a_glob_that_cannot_reach_a_secret_file_is_allowed(command):
+    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}}) is None
+
+
+def test_a_glob_that_reaches_an_ordinary_name_too_is_allowed():
+    assert hooks.globs_naming_sensitive("cat .*") == []
+    assert hooks.globs_naming_sensitive("cat *.*") == []
+    assert hooks.globs_naming_sensitive("cat .e*") == [".e*"]
+    assert hooks.globs_naming_sensitive("cat id_*") == ["id_*"]
+
+
+@pytest.mark.parametrize("command", [
+    'rg "cred.*" src',
+    'grep -r "process\\.env\\.[A-Z_]*" src',
+    'git grep -n "key.*=" -- \'*.py\'',
+    'grep "id_*" src',
+    'ack "cred.*" src',
+    'FOO=1 grep "id_*" src',
+    'grep -A 3 "id_*" src',
+    'grep -r 2>/dev/null "cred.*" src',
+    "grep -e foo -e 'id_*' src",
+    "grep --regexp='id_*' src",
+    "rg -e 'cred.*' -g '*.py'",
+])
+def test_the_pattern_of_a_search_command_is_not_read_as_a_file_glob(command):
+    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}}) is None
+
+
+@pytest.mark.parametrize("command", [
+    "grep -rh --include='.en?' '' .",
+    "rg --hidden -g '.en?' ''",
+    "git grep -h '' -- '.en?'",
+    "ag '' -G '.en?'",
+    "grep -e '' ''.en?''",
+    "grep -vex '.en?'",
+    "git grep -vex '.en?'",
+    "git grep -e x -- '.en?'",
+    "rg -g'.en?' x",
+    "rg --glob='.en?' x",
+    "grep -f '.en?' x",
+    "grep -r --inc '.en?' '' .",
+    "grep -r --incl='.en?' x .",
+    "rg --foo='.en?' x",
+])
+def test_a_word_that_the_search_command_expands_itself_is_not_read_as_its_pattern(command):
+    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+
+
+@pytest.mark.parametrize("command", [
+    "echo it\\'s && cat .en? && echo it\\'s",
+    'echo \\" ; cat .en? ; echo \\"',
+    "# it's\ncat .en?\n# it's",
+    "cat <<X\nit's\nX\ncat .en?\necho '",
+    "cat <<-X\n\tit's\n\tX\ncat .en?",
+    "echo `#x` ; cat .en?",
+    "echo $'\\'' ; cat .en? ; echo $'\\''",
+    "bash <<EOF\ncat \".en\"?\nEOF",
+    "bash <<'EOF'\ncat .\\en?\nEOF",
+    "bash <<'EOF'\ncat '.en'?\nEOF",
+    "x=$((1<<2))\ncat \".en\"?",
+    "cat <<'a\\b'\nhi\na\\b\ncat \".en\"?",
+])
+def test_a_quote_that_the_shell_does_not_pair_does_not_hide_a_command(command):
+    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+
+
+def test_a_long_heredoc_run_is_decided():
+    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": "cat <<A\n" + "cat <<A\n" * 3000}}) is None
+
+
+def test_a_path_after_a_search_pattern_is_still_read_as_a_glob():
+    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": "grep x .e*"}})
+    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": "rg pat .e*"}})
+
+
+@pytest.mark.parametrize("glob", ["*.*", "*.j*", "*.p*", "i*", "[a-z]*"])
+def test_a_wide_glob_in_the_grep_tool_is_allowed(glob):
+    payload = {"tool_name": "Grep", "tool_input": {"pattern": "x", "glob": glob}}
+    assert hooks.decide(payload) is None
+
+
+def test_a_posix_class_survives_the_word_splitter():
+    assert hooks.globs_naming_sensitive("cat .en[[:alpha:]]") == [".en[[:alpha:]]"]
+    assert hooks.globs_naming_sensitive("cat .en[[:nope:]]") == []
+    assert hooks.globs_naming_sensitive("sed 's/[[:alpha:]]//' .env") == []
+
+
+@pytest.mark.parametrize("word, members", [
+    ("[a-c]", {"a", "b", "c"}),
+    ("[]v]", {"]", "v"}),
+    ("[u-\\w]", {"u", "v", "w"}),
+    ("[a\\-c]", {"a", "-", "c"}),
+    ("[\\]v]", {"]", "v"}),
+    ("[[.v.]]", {"v"}),
+    ("[[=v=]]", {"v"}),
+    ("[[.a.]-z]", set("abcdefghijklmnopqrstuvwxyz")),
+    ("[a-[.z.]]", set("abcdefghijklmnopqrstuvwxyz")),
+    ("[[:digit:]]", {str(digit) for digit in range(10)}),
+    ("[[:upper:]]", set("ABCDEFGHIJKLMNOPQRSTUVWXYZ")),
+])
+def test_class_members_reads_the_shell_forms_of_a_class(word, members):
+    assert hooks._class_members(word[1:-1]) == members
+
+
+def test_a_word_with_more_stars_than_the_matcher_walks_is_refused():
+    assert hooks.decide({"tool_name": "Bash",
+                         "tool_input": {"command": "cat x/" + "*" * 600 + ".y"}})
+
+
+def test_many_globs_are_decided_quickly():
+    for command, refused in (
+            ("cat " + " ".join("[[:alpha:]]x" for _ in range(2000)), False),
+            ("cat " + " ".join("*a*" for _ in range(2000)), False),
+            ("cat " + " ".join("[a[[:alpha:]]b]" for _ in range(500)), False),
+            ("cat " + ".e" * 4000 + "?", False),
+            ("cat ./*?" * 20 + "#", False),
+            ("cat a" + "*" * 40 + "#", False),
+            ("cat " + "*?[a-z]" * 20 + "#", False),
+            ("cat " + "x" * 500 + "*" + "y" * 500 + "#", False),
+            ("cat " + "x/[]a-\U0010FFFF]" * 200, False),
+            ("cat ." + "[[::" * 1500, False),
+            ("cat ." + "[[::" * 5000, False),
+            ("cat " + "[a" * 5000, False),
+            ("cat " + "[" * 3000, False),
+            ("cat ./[" + "[:" * 6000 + "x]", False)):
+        started = time.perf_counter()
+        decision = hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+        assert time.perf_counter() - started < 2.0, command[:40]
+        assert bool(decision) is refused, command[:40]
+
+
+@pytest.mark.parametrize("command", [
+    "cat " + " ".join("./" + ("?" * 7 + "*") * 31 + "?" * 30 + "zq" + str(i) for i in range(350)),
+    "cat " + " ".join("." + ("?" * 30 + "*") * 8 + str(i) for i in range(2000)),
+])
+def test_a_long_line_of_many_wildcard_words_is_refused_quickly(command):
+    started = time.perf_counter()
+    assert "would take too long" in hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+    assert time.perf_counter() - started < 4
+
+
+def test_a_long_file_written_through_a_heredoc_is_allowed_quickly():
+    command = "cat > a.ts <<'EOF'\n" + "".join(
+        f"const v{i} = user{i}?.profile?.name ?? items{i}[i].title;\n" for i in range(2000)) + "EOF\n"
+    started = time.perf_counter()
+    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}}) is None
+    assert time.perf_counter() - started < 4
+
+
+def test_too_many_wildcards_are_refused_as_too_slow_to_check():
+    command = "cat " + " ".join("./" + ("?" * 7 + "*") * 31 + "?" * 30 + "zq" + str(i) for i in range(350))
+    assert "would take too long" in hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+    glob = " ".join("./" + ("?" * 7 + "*") * 31 + "?" * 30 + "zq" + str(i) for i in range(350))
+    assert "would take too long" in hooks.decide({"tool_name": "Grep", "tool_input": {"pattern": "x", "glob": glob}})
 
 
 def test_paths_in_command():
@@ -527,9 +829,15 @@ def test_decide_grep():
 @pytest.mark.parametrize("refused, allowed", [
     (".env*", "*.py"),
     (".env?", "*"),
+    (".en?", "*.json"),
+    (".en[!a]", "src/**"),
+    ("prod.en?", "**/*.md"),
     ("{.env,.env.local}", "**/*.ts"),
     (".en[v]", ".env.example"),
     ("**/id_rsa*", "src/**"),
+    ("credential?", "*.py"),
+    ("kubeconfi?", "*.{js,ts}"),
+    ("credentials*", "**/*.json"),
 ])
 def test_grep_reads_a_glob_and_a_path_as_bash_reads_a_word(tool, field, refused, allowed):
     reason = hooks.decide({"tool_name": tool, "tool_input": {"pattern": "API_KEY", field: refused}})

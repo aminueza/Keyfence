@@ -6,9 +6,11 @@ import json
 import os
 import re
 import shutil
+import string
 import sys
 import sysconfig
 from collections.abc import Sequence
+from functools import lru_cache
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 
@@ -25,6 +27,16 @@ SENSITIVE_PATHS = (
 )
 SENSITIVE_DIRS = tuple(pattern[:-2] for pattern in SENSITIVE_PATHS if pattern.endswith("/*"))
 SAFE_NAMES = (".env.example", ".env.sample", ".env.template", ".env.dist", "*.pub", "mitmproxy-ca-cert.pem")
+ORDINARY_NAMES = (
+    "main", "app", "index", "data", "notes", "src", "test", "docs", "build", "dist", "utils",
+    "scripts", "static", "templates", "common", "core", "client", "server", "config", "settings",
+    "Makefile", "Dockerfile", "LICENSE", "README", "CHANGELOG", "NOTICE",
+    "main.py", "app.py", "setup.py", "config.py", "settings.py", "utils.py", "core.py", "test_app.py",
+    "index.js", "common.js", "client.js", "package.json", "data.json", "notes.txt", "README.md",
+    "styles.css", "logo.svg", "photo.jpg", "report.pdf", "server.go", "main.rs", "notes.md",
+    ".gitignore", ".dockerignore", ".gitattributes", ".gitmodules", ".python-version", ".flake8",
+    ".coveragerc", ".pre-commit-config.yaml", ".gitkeep",
+)
 SAFE_ENV_NAMES = tuple(name for name in SAFE_NAMES if name.startswith(".env"))
 FILE_TOOLS = {"read", "edit", "write", "multiedit", "notebookedit"}
 GREP_TOOLS = {"grep"}
@@ -437,6 +449,497 @@ def _expand_bracket_classes(word: str) -> list[str]:
     return expanded
 
 
+_POSIX_CLASS = {
+    "alpha": "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ",
+    "digit": "0123456789",
+    "alnum": "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789",
+    "upper": "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+    "lower": "abcdefghijklmnopqrstuvwxyz",
+    "space": " \t\n\v\f\r",
+    "blank": " \t",
+    "xdigit": "0123456789abcdefABCDEF",
+    "punct": string.punctuation,
+    "cntrl": "".join(chr(code) for code in range(32)) + "\x7f",
+    "graph": "".join(chr(code) for code in range(33, 127)),
+    "print": "".join(chr(code) for code in range(32, 127)),
+    "word": "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_",
+}
+
+_EVERY_CHAR = frozenset(chr(code) for code in range(32, 127))
+_CLASS_MEMBER_LIMIT = 4096
+_GLOB_STAR_LIMIT = 8
+_GLOB_STAR_TOTAL = 32
+_GLOB_NAME_LIMIT = 255
+_GLOB_STEP_BUDGET = 150_000
+_STAR = object()
+_ANY_NAME_CHAR = frozenset(_EVERY_CHAR - {"."})
+_CLASS_INNER_CLOSER = {"[:": ":]", "[.": ".]", "[=": "=]"}
+
+
+def _class_members(body: str) -> set[str] | None:
+    members: set[str] = set()
+
+    def one(at: int) -> tuple[str, int]:
+        if body[at] == "\\" and at + 1 < len(body):
+            return body[at + 1], 2
+        if body[at:at + 2] in ("[.", "[="):
+            closer = ".]" if body[at + 1] == "." else "=]"
+            end = body.find(closer, at + 2)
+            if end == -1:
+                return "", 1
+            if end - at != 3:
+                return "", end + 2 - at
+            return body[at + 2], end + 2 - at
+        return body[at], 1
+
+    index = 0
+    while index < len(body):
+        if body.startswith("[:", index):
+            end = body.find(":]", index)
+            name = body[index + 2:end] if end != -1 else ""
+            if name in _POSIX_CLASS:
+                members |= set(_POSIX_CLASS[name])
+                index = end + 2
+                continue
+        first, first_len = one(index)
+        if not first:
+            return None
+        after = index + first_len
+        if after + 1 < len(body) and body[after] == "-":
+            last, last_len = one(after + 1)
+            if not last:
+                return None
+            if ord(first) <= ord(last):
+                if ord(last) - ord(first) + len(members) > _CLASS_MEMBER_LIMIT:
+                    return None
+                members.update(chr(code) for code in range(ord(first), ord(last) + 1))
+                index = after + 1 + last_len
+                continue
+        members.add(first)
+        index = after
+        if len(members) > _CLASS_MEMBER_LIMIT:
+            return None
+    return members
+
+
+def _class_at(component: str, index: int) -> tuple[frozenset[str], int] | None:
+    start = index + 1
+    negated = component[start:start + 1] in ("!", "^")
+    start += 1 if negated else 0
+    end = start + 1 if component[start:start + 1] == "]" else start
+    while end < len(component) and component[end] != "]":
+        if component[end] == "\\":
+            end += 2
+            continue
+        close = -1
+        closer = _CLASS_INNER_CLOSER.get(component[end:end + 2])
+        if closer:
+            close = component.find(closer, end + 2)
+        end = close + 2 if close != -1 else end + 1
+    if end >= len(component):
+        return None
+    members = _class_members(component[start:end])
+    if members is None:
+        return frozenset(), end
+    if not members:
+        return None
+    return frozenset(_EVERY_CHAR - members if negated else members), end
+
+
+@lru_cache(maxsize=4096)
+def _glob_atoms(component: str) -> tuple:
+    atoms: list = []
+    index = 0
+    while index < len(component):
+        ch = component[index]
+        if ch == "*":
+            atoms.append(_STAR)
+            index += 1
+            continue
+        if ch == "?":
+            atoms.append(_ANY_NAME_CHAR)
+            index += 1
+            continue
+        if ch == "[":
+            found = _class_at(component, index)
+            if found:
+                atoms.append(frozenset(char.lower() for char in found[0]))
+                index = found[1] + 1
+                continue
+            atoms.extend(frozenset(ch.lower()) for ch in component[index:])
+            break
+        atoms.append(frozenset(ch.lower()))
+        index += 1
+    return tuple(atoms)
+
+
+def _name_atoms(pattern: str) -> list:
+    return [_STAR if ch == "*" else ch for ch in pattern.casefold()]
+
+
+@lru_cache(maxsize=8192)
+def _meets(component: str, pattern: str) -> tuple[bool, int]:
+    glob = _glob_atoms(component)
+    if _STAR not in glob:
+        return _meet_without_stars(glob, pattern), len(glob) // 16 + 1
+    return _can_meet(glob, _name_atoms(pattern))
+
+
+def _can_meet(glob: tuple, name: list) -> tuple[bool, int]:
+    seen: dict[tuple[int, int], bool] = {}
+    steps = [0]
+
+    def walk(i: int, j: int) -> bool:
+        steps[0] += 1
+        if i == len(glob) and j == len(name):
+            return True
+        if (i, j) in seen:
+            return seen[(i, j)]
+        seen[(i, j)] = False
+        if i < len(glob) and glob[i] is _STAR:
+            found = any(walk(i + 1, j + span) for span in range(_GLOB_STAR_LIMIT + 1)
+                        if j + span <= len(name) and "." not in name[j:j + span])
+        elif j < len(name) and name[j] is _STAR:
+            least = 1 if j == len(name) - 1 and name[j - 1:j] == ["."] else 0
+            found = any(walk(i + span, j + 1) for span in range(least, len(glob) - i + 1))
+        elif i < len(glob) and j < len(name) and (not glob[i] or glob[i] & {name[j]}):
+            found = walk(i + 1, j + 1)
+        else:
+            found = False
+        seen[(i, j)] = found
+        return found
+
+    return walk(0, 0), steps[0]
+
+
+class _Budget:
+    def __init__(self) -> None:
+        self.steps = 0
+        self.decided: dict[str, bool] = {}
+
+    def charge(self, steps: int) -> None:
+        self.steps += steps
+        if self.steps > _GLOB_STEP_BUDGET:
+            raise _GlobBudgetSpent
+
+    def meets(self, component: str, pattern: str) -> bool:
+        found, steps = _meets(component, pattern)
+        self.charge(steps)
+        return found
+
+
+_ANY_MARK = "\x00"
+_EVERY_MARK = "\x01"
+
+
+def _name_regex_piece(pattern: str) -> str:
+    folded = pattern.casefold()
+    parts = []
+    for at, char in enumerate(folded):
+        if char == "*":
+            parts.append(".+" if at == len(folded) - 1 and folded[at - 1:at] == "." else ".*")
+        elif char == ".":
+            parts.append("[." + _EVERY_MARK + "]")
+        else:
+            parts.append("[" + re.escape(char) + _ANY_MARK + _EVERY_MARK + "]")
+    return "".join(parts)
+
+
+_SENSITIVE_REGEX = re.compile("|".join(_name_regex_piece(name) for name in SENSITIVE_NAMES), re.S)
+_ORDINARY_REGEX = re.compile("|".join(_name_regex_piece(name) for name in ORDINARY_NAMES), re.S)
+
+
+def _without_stars(atoms: tuple) -> str | None:
+    marks = []
+    for atom in atoms:
+        if atom is _STAR:
+            return None
+        if atom is _ANY_NAME_CHAR:
+            marks.append(_ANY_MARK)
+        elif not atom:
+            marks.append(_EVERY_MARK)
+        elif len(atom) == 1 and not atom & {_ANY_MARK, _EVERY_MARK}:
+            marks.extend(atom)
+        else:
+            return None
+    return "".join(marks)
+
+
+@lru_cache(maxsize=256)
+def _name_pieces(pattern: str) -> tuple[str, ...]:
+    return tuple(pattern.casefold().split("*"))
+
+
+def _meet_without_stars(glob: list, pattern: str) -> bool:
+    def fits(at: int, piece: str) -> bool:
+        return all(not glob[at + k] or char in glob[at + k] for k, char in enumerate(piece))
+
+    pieces = _name_pieces(pattern)
+    if len(pieces) == 1:
+        return len(glob) == len(pattern) and fits(0, pieces[0])
+    first, middle, last = pieces[0], pieces[1:-1], pieces[-1]
+    end = len(glob) - len(last) - (1 if pattern.endswith(".*") else 0)
+    if end < len(first) or not fits(0, first) or not fits(len(glob) - len(last), last):
+        return False
+    at = len(first)
+    for piece in middle:
+        at = next((start for start in range(at, end - len(piece) + 1) if fits(start, piece)), -1)
+        if at == -1:
+            return False
+        at += len(piece)
+    return True
+
+
+def _glob_names_a_name(component: str, budget: _Budget) -> bool:
+    if all(ch == "*" for ch in component):
+        return False
+    if component.count("*") > _GLOB_STAR_TOTAL:
+        return True
+    if len([atom for atom in _glob_atoms(component) if atom is not _STAR]) > _GLOB_NAME_LIMIT:
+        return False
+    if component in budget.decided:
+        return budget.decided[component]
+    marked = _without_stars(_glob_atoms(component))
+    if marked is not None:
+        budget.charge(len(marked) // 16 + 1)
+        named = bool(_SENSITIVE_REGEX.fullmatch(marked)) and not _ORDINARY_REGEX.fullmatch(marked)
+        budget.decided[component] = named
+        return named
+    extension = component.startswith("*.")
+    suffix = component.endswith(".*")
+    named = (any(budget.meets(component, name) for name in SENSITIVE_NAMES
+                 if (not extension or name.startswith("*")) and not (suffix and name.startswith("*")))
+             and not any(budget.meets(component, name) for name in ORDINARY_NAMES))
+    budget.decided[component] = named
+    return named
+
+
+def _glob_names_sensitive(word: str, budget: _Budget) -> bool:
+    return any(any(ch in c for ch in "*?[") and _glob_names_a_name(c, budget) for c in word.split("/"))
+
+
+class _GlobBudgetSpent(Exception):
+    pass
+
+
+_GLOB_BUDGET_REFUSAL = (
+    "keyfence blocked this command: it holds so many wildcards that deciding whether one "
+    "names a secret file would take too long to be a guard. Name the files, or use fewer wildcards.")
+_SHELL_TOKEN = re.compile(
+    r"(?P<comment>(?<![^\s;&|()`])#[^\n`]*)"
+    r"|(?P<redirect>\d*[<>]+&?)"
+    r"|(?P<word>(?:\\.|\$'(?:\\.|[^'\\])*'|'[^']*'|\"(?:\\.|[^\"\\])*\"|[^\s;&|()`<>'\"\\])+)"
+    r"|(?P<cut>[;&|()`\n])|[^\S\n]+|.", re.S)
+_QUOTE_PIECE = re.compile(r"\$'((?:\\.|[^'\\])*)'|'([^']*)'|\"((?:\\.|[^\"\\])*)\"|\\(.)", re.S)
+_ANSI_C_ESCAPE = re.compile(r"\\(.)", re.S)
+_DOUBLE_QUOTE_ESCAPE = re.compile(r"\\([\\\"$`\n])")
+_ALL_QUOTED = re.compile(r"(?:\$'(?:\\.|[^'\\])*'|'[^']*'|\"(?:\\.|[^\"\\])*\")+", re.S)
+_WORD_PARTS = re.compile(r"[=,:]+")
+_ASSIGNMENT = re.compile(r"[A-Za-z_]\w*=")
+_SEARCH_DEPTH = 3
+_WRAPPER_WORDS = frozenset(("sudo", "doas", "env", "command", "builtin", "eval", "exec", "time",
+                            "nice", "nohup", "xargs", "timeout", "stdbuf", "aws-vault", "sh",
+                            "bash", "zsh", "dash", "ksh"))
+
+
+def _option_table(pattern: str, file: str, value: str) -> dict[str, str]:
+    table = dict.fromkeys(value.split(), "value")
+    table.update(dict.fromkeys(file.split(), "file"))
+    table.update(dict.fromkeys(pattern.split(), "pattern"))
+    return table
+
+
+_GREP_OPTIONS = _option_table(
+    "-e --regexp", "-f --file",
+    "-A -B -C -m -d -D --include --exclude --exclude-dir --exclude-from --after-context "
+    "--before-context --context --max-count --directories --devices --label --binary-files")
+_SEARCH_OPTIONS = {
+    "grep": _GREP_OPTIONS, "egrep": _GREP_OPTIONS, "fgrep": _GREP_OPTIONS,
+    "git": _option_table("-e", "-f", "-A -B -C -m --max-depth --threads --after-context "
+                                     "--before-context --context --max-count"),
+    "rg": _option_table(
+        "-e --regexp", "-f --file",
+        "-A -B -C -m -g -t -T -j -M -d -E -r --glob --iglob --type --type-not --type-add "
+        "--type-clear --threads --max-columns --max-depth --maxdepth --max-filesize --encoding "
+        "--replace --pre --pre-glob --sort --sortr --colors --color --context-separator "
+        "--field-match-separator --field-context-separator --path-separator --ignore-file "
+        "--engine --after-context --before-context --context --max-count --dfa-size-limit "
+        "--regex-size-limit --hyperlink-format"),
+    "ag": _option_table("", "", "-G -g -p -m --file-search-regex --ignore --ignore-dir --depth "
+                                "--pager --path-to-ignore --max-count --workers"),
+    "ack": _option_table("--match", "", "-A -B -C -m --ignore-dir --ignore-file --type-add "
+                                        "--type-set --output --max-count"),
+}
+
+
+def _unquote(raw: str) -> str:
+    def piece(match: re.Match) -> str:
+        if match.group(1) is not None:
+            return _ANSI_C_ESCAPE.sub(r"\1", match.group(1))
+        if match.group(2) is not None:
+            return match.group(2)
+        if match.group(3) is not None:
+            return _DOUBLE_QUOTE_ESCAPE.sub(r"\1", match.group(3))
+        return match.group(4)
+    return _QUOTE_PIECE.sub(piece, raw)
+
+
+class _SearchArgs:
+    def __init__(self, command: str):
+        self.options = _SEARCH_OPTIONS[command]
+        self.abbreviations = command != "rg"
+        self.pattern_seen = False
+        self.options_done = False
+        self.next_value = ""
+
+    def word_to_check(self, raw: str, text: str) -> str | None:
+        if self.next_value:
+            kind, self.next_value = self.next_value, ""
+            return None if kind == "pattern" else text
+        if not self.options_done and text.startswith("-") and text != "-":
+            return self._option(text)
+        if self.pattern_seen:
+            return text
+        self.pattern_seen = True
+        return None if not text or _ALL_QUOTED.fullmatch(raw) else text
+
+    def _option(self, text: str) -> str | None:
+        if text == "--":
+            self.options_done = self.pattern_seen = True
+            return None
+        if text.startswith("--"):
+            name, equals, value = text.partition("=")
+            kind = self.options.get(name) or self._abbreviated(name)
+            if not kind:
+                return value or None
+            return self._take(kind, value, equals)
+        for at, letter in enumerate(text[1:], 2):
+            kind = self.options.get("-" + letter)
+            if kind:
+                return self._take(kind, text[at:], text[at:])
+        return None
+
+    def _abbreviated(self, name: str) -> str | None:
+        if not self.abbreviations:
+            return None
+        kinds = {kind for option, kind in self.options.items() if option.startswith(name) and option.startswith("--")}
+        return kinds.pop() if len(kinds) == 1 else None
+
+    def _take(self, kind: str | None, value: str, attached: str) -> str | None:
+        if not kind:
+            return None
+        if kind != "value":
+            self.pattern_seen = True
+        if not attached:
+            self.next_value = kind
+            return None
+        return None if kind == "pattern" else value
+
+
+def _scan_heredoc_bodies(masked: str, position: int, heredocs: list[tuple[str, bool]], bare_names: bool,
+                         found: list[str], budget: _Budget) -> int:
+    pending = heredocs[:]
+    heredocs.clear()
+    for delimiter, tabs in pending:
+        start = position
+        while position < len(masked):
+            end = masked.find("\n", position)
+            end = len(masked) if end == -1 else end
+            line = masked[position:end]
+            position = end + 1
+            if (line.lstrip("\t") if tabs else line) == delimiter:
+                break
+        body = masked[start:position]
+        _scan_for_globs(body, bare_names, found, budget, _SEARCH_DEPTH)
+        if any(quote in body for quote in "'\"\\"):
+            for quote in "'\"\\":
+                body = body.replace(quote, " ")
+            _scan_for_globs(body, bare_names, found, budget, _SEARCH_DEPTH)
+    return min(position, len(masked))
+
+
+def globs_naming_sensitive(command: str, bare_names: bool = False) -> list[str]:
+    masked = _mask_url_spans(command)
+    for opener, closer, mark_open, mark_close in (("[:", ":]", "\x01", "\x02"),
+                                                 ("[=", "=]", "\x03", "\x04")):
+        masked = masked.replace(opener, mark_open).replace(closer, mark_close)
+    found: list[str] = []
+    _scan_for_globs(masked, bare_names, found, _Budget(), 0)
+    return found
+
+
+def _scan_for_globs(masked: str, bare_names: bool, found: list[str], budget: _Budget, depth: int) -> None:
+    at_start = True
+    git_next = False
+    redirect = ""
+    search: _SearchArgs | None = None
+    heredocs: list[tuple[str, bool]] = []
+    position = 0
+    while position < len(masked):
+        token = _SHELL_TOKEN.match(masked, position)
+        position = token.end()
+        kind = token.lastgroup
+        if kind == "cut":
+            at_start, git_next, redirect, search = True, False, "", None
+            if token.group() == "\n" and heredocs:
+                position = _scan_heredoc_bodies(masked, position, heredocs, bare_names, found, budget)
+            continue
+        if kind == "redirect":
+            redirect = token.group().lstrip("0123456789")
+            continue
+        if kind != "word":
+            continue
+        raw = token.group()
+        text = _unquote(raw)
+        if depth < _SEARCH_DEPTH and '"' in raw and ("$(" in raw or "`" in raw):
+            _scan_for_globs(raw.replace('"', " "), bare_names, found, budget, depth + 1)
+        if redirect:
+            if redirect == "<<" and depth < _SEARCH_DEPTH:
+                delimiter = text
+                heredocs.append((delimiter.lstrip("-"), delimiter.startswith("-")))
+            redirect = ""
+        elif bare_names:
+            pass
+        elif search:
+            checked = search.word_to_check(raw, text)
+            if checked is None:
+                continue
+            text = checked
+        elif git_next:
+            git_next = False
+            if text.lower() == "grep":
+                search = _SearchArgs("git")
+                continue
+        elif at_start:
+            low = text.lower()
+            if low == "git":
+                git_next, at_start = True, False
+                continue
+            if text == "$" or _ASSIGNMENT.match(text):
+                continue
+            at_start = low in _WRAPPER_WORDS
+            if low in _SEARCH_OPTIONS and low != "git":
+                search = _SearchArgs(low)
+                continue
+        for part in _WORD_PARTS.split(text):
+            if not word_is_candidate(part, bare_names):
+                continue
+            word = part
+            for opener, closer, mark_open, mark_close in (("[:", ":]", "\x01", "\x02"),
+                                                         ("[=", "=]", "\x03", "\x04")):
+                word = word.replace(mark_open, opener).replace(mark_close, closer)
+            if _glob_names_sensitive(word, budget):
+                found.append(word)
+
+
+def word_is_candidate(word: str, bare_names: bool) -> bool:
+    if word.startswith("-"):
+        return False
+    if not bare_names and not any(c in word for c in "/._"):
+        return False
+    return not _is_url_remainder(word) and any(c in word for c in "*?[")
+
+
 def paths_in_command(command: str) -> list[str]:
     found: list[str] = []
     for word in _WORD_SEPARATORS.split(_mask_url_spans(command)):
@@ -562,6 +1065,11 @@ def decide(payload: dict) -> str | None:
         for value in values:
             if any(is_sensitive(path) for path in (value, *paths_in_command(value))):
                 return _reason(value)
+            try:
+                if globs_naming_sensitive(value, bare_names=True):
+                    return _reason(value)
+            except _GlobBudgetSpent:
+                return _GLOB_BUDGET_REFUSAL
         return None
     if tool in SHELL_TOOLS:
         command = tool_input.get("command") or ""
@@ -571,6 +1079,12 @@ def decide(payload: dict) -> str | None:
         for path in paths_in_command(command):
             if is_sensitive(path):
                 return _reason(path)
+        try:
+            globs = globs_naming_sensitive(command)
+        except _GlobBudgetSpent:
+            return _GLOB_BUDGET_REFUSAL
+        if globs:
+            return _reason(globs[0])
         why = refusal_for_command(command)
         if why:
             return (f"keyfence blocked this command: {why}. Secrets must not enter the model "
