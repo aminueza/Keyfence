@@ -470,6 +470,7 @@ _CLASS_MEMBER_LIMIT = 4096
 _GLOB_STAR_LIMIT = 8
 _GLOB_STAR_TOTAL = 32
 _GLOB_NAME_LIMIT = 255
+_GLOB_ATOM_BUDGET = 10000
 _STAR = object()
 _ANY_NAME_CHAR = frozenset(_EVERY_CHAR - {"."})
 _CLASS_INNER_CLOSER = {"[:": ":]", "[.": ".]", "[=": "=]"}
@@ -606,13 +607,17 @@ def _can_meet(glob: list, name: list) -> bool:
     return walk(0, 0)
 
 
-def _glob_names_a_name(component: str) -> bool:
+def _glob_names_a_name(component: str, spent: list[int]) -> bool:
     if all(ch == "*" for ch in component):
         return False
     if component.count("*") > _GLOB_STAR_TOTAL:
         return True
-    if len([atom for atom in _glob_atoms(component) if atom is not _STAR]) > _GLOB_NAME_LIMIT:
+    atoms = _glob_atoms(component)
+    if len([atom for atom in atoms if atom is not _STAR]) > _GLOB_NAME_LIMIT:
         return False
+    spent[0] += len(atoms)
+    if spent[0] > _GLOB_ATOM_BUDGET:
+        raise _GlobBudgetSpent
     if any(_meets(component, name) for name in ORDINARY_NAMES):
         return False
     extension = component.startswith("*.")
@@ -621,76 +626,207 @@ def _glob_names_a_name(component: str) -> bool:
                if (not extension or name.startswith("*")) and not (suffix and name.startswith("*")))
 
 
-def _glob_names_sensitive(word: str) -> bool:
-    return any(any(ch in c for ch in "*?[") and _glob_names_a_name(c) for c in word.split("/"))
+def _glob_names_sensitive(word: str, spent: list[int]) -> bool:
+    return any(any(ch in c for ch in "*?[") and _glob_names_a_name(c, spent) for c in word.split("/"))
 
 
-_WORD_SPLIT_KEEP = re.compile(r"""([\s;&|()`<>"'=,:]+)""")
-_SEARCH_COMMANDS = frozenset(("grep", "egrep", "fgrep", "rg", "ag", "ack"))
+class _GlobBudgetSpent(Exception):
+    pass
+
+
+_GLOB_BUDGET_REFUSAL = (
+    f"keyfence blocked this command: its wildcards hold more than {_GLOB_ATOM_BUDGET} "
+    "characters, so deciding whether one names a secret file would take too long to be "
+    "a guard. Name the files, or use fewer wildcards.")
+_SHELL_TOKEN = re.compile(
+    r"(?P<comment>(?<![^\s;&|()`])#[^\n]*)"
+    r"|(?P<redirect>\d*[<>]+&?)"
+    r"|(?P<word>(?:\\.|'[^']*'|\"(?:\\.|[^\"\\])*\"|[^\s;&|()`<>'\"\\])+)"
+    r"|(?P<cut>[;&|()`\n])|[^\S\n]+|.", re.S)
+_QUOTE_PIECE = re.compile(r"'([^']*)'|\"((?:\\.|[^\"\\])*)\"|\\(.)", re.S)
+_DOUBLE_QUOTE_ESCAPE = re.compile(r"\\([\\\"$`\n])")
+_ALL_QUOTED = re.compile(r"(?:'[^']*'|\"(?:\\.|[^\"\\])*\")+", re.S)
+_WORD_PARTS = re.compile(r"[=,:]+")
+_ASSIGNMENT = re.compile(r"[A-Za-z_]\w*=")
+_SEARCH_DEPTH = 3
 _WRAPPER_WORDS = frozenset(("sudo", "doas", "env", "command", "builtin", "eval", "exec", "time",
                             "nice", "nohup", "xargs", "timeout", "stdbuf", "aws-vault", "sh",
                             "bash", "zsh", "dash", "ksh"))
-_COMMAND_BOUNDARY = re.compile(r"[;|&\n`()]")
-_QUOTED_SPAN = re.compile(r"\"[^\"]*\"|'[^']*'")
-_IN_QUOTE_SPACE = "\x05"
 
 
-def _hold_quoted_spaces(text: str) -> str:
-    return _QUOTED_SPAN.sub(lambda m: m.group(0).replace(" ", _IN_QUOTE_SPACE).replace(
-        "\t", _IN_QUOTE_SPACE), text)
+def _option_table(pattern: str, file: str, value: str) -> dict[str, str]:
+    table = dict.fromkeys(value.split(), "value")
+    table.update(dict.fromkeys(file.split(), "file"))
+    table.update(dict.fromkeys(pattern.split(), "pattern"))
+    return table
 
+
+_GREP_OPTIONS = _option_table(
+    "-e --regexp", "-f --file",
+    "-A -B -C -m -d -D --include --exclude --exclude-dir --exclude-from --after-context "
+    "--before-context --context --max-count --directories --devices --label --binary-files")
+_SEARCH_OPTIONS = {
+    "grep": _GREP_OPTIONS, "egrep": _GREP_OPTIONS, "fgrep": _GREP_OPTIONS,
+    "git": _option_table("-e", "-f", "-A -B -C -m --max-depth --threads --after-context "
+                                     "--before-context --context --max-count"),
+    "rg": _option_table(
+        "-e --regexp", "-f --file",
+        "-A -B -C -m -g -t -T -j -M -d -E -r --glob --iglob --type --type-not --type-add "
+        "--type-clear --threads --max-columns --max-depth --maxdepth --max-filesize --encoding "
+        "--replace --pre --pre-glob --sort --sortr --colors --color --context-separator "
+        "--field-match-separator --field-context-separator --path-separator --ignore-file "
+        "--engine --after-context --before-context --context --max-count --dfa-size-limit "
+        "--regex-size-limit --hyperlink-format"),
+    "ag": _option_table("", "", "-G -g -p -m --file-search-regex --ignore --ignore-dir --depth "
+                                "--pager --path-to-ignore --max-count --workers"),
+    "ack": _option_table("--match", "", "-A -B -C -m --ignore-dir --ignore-file --type-add "
+                                        "--type-set --output --max-count"),
+}
+
+
+def _unquote(raw: str) -> str:
+    def piece(match: re.Match) -> str:
+        if match.group(1) is not None:
+            return match.group(1)
+        if match.group(2) is not None:
+            return _DOUBLE_QUOTE_ESCAPE.sub(r"\1", match.group(2))
+        return match.group(3)
+    return _QUOTE_PIECE.sub(piece, raw)
+
+
+class _SearchArgs:
+    def __init__(self, command: str):
+        self.options = _SEARCH_OPTIONS[command]
+        self.pattern_seen = False
+        self.options_done = False
+        self.next_value = ""
+
+    def word_to_check(self, raw: str, text: str) -> str | None:
+        if self.next_value:
+            kind, self.next_value = self.next_value, ""
+            return None if kind == "pattern" else text
+        if not self.options_done and text.startswith("-") and text != "-":
+            return self._option(text)
+        if self.pattern_seen:
+            return text
+        self.pattern_seen = True
+        return None if not text or _ALL_QUOTED.fullmatch(raw) else text
+
+    def _option(self, text: str) -> str | None:
+        if text == "--":
+            self.options_done = self.pattern_seen = True
+            return None
+        if text.startswith("--"):
+            name, equals, value = text.partition("=")
+            return self._take(self.options.get(name), value, equals)
+        for at, letter in enumerate(text[1:], 2):
+            kind = self.options.get("-" + letter)
+            if kind:
+                return self._take(kind, text[at:], text[at:])
+        return None
+
+    def _take(self, kind: str | None, value: str, attached: str) -> str | None:
+        if not kind:
+            return None
+        if kind != "value":
+            self.pattern_seen = True
+        if not attached:
+            self.next_value = kind
+            return None
+        return None if kind == "pattern" else value
+
+
+def _scan_heredoc_bodies(masked: str, position: int, heredocs: list[tuple[str, bool]], bare_names: bool,
+                         found: list[str], spent: list[int]) -> int:
+    while heredocs:
+        delimiter, tabs = heredocs.pop(0)
+        start = position
+        while position < len(masked):
+            end = masked.find("\n", position)
+            end = len(masked) if end == -1 else end
+            line = masked[position:end]
+            position = end + 1
+            if (line.lstrip("\t") if tabs else line) == delimiter:
+                break
+        body = masked[start:position]
+        for quote in "'\"\\":
+            body = body.replace(quote, " ")
+        _scan_for_globs(body, bare_names, found, spent, _SEARCH_DEPTH)
+    return min(position, len(masked))
 
 
 def globs_naming_sensitive(command: str, bare_names: bool = False) -> list[str]:
-    masked = _hold_quoted_spaces(_mask_url_spans(command))
+    masked = _mask_url_spans(command)
     for opener, closer, mark_open, mark_close in (("[:", ":]", "\x01", "\x02"),
                                                  ("[=", "=]", "\x03", "\x04")):
         masked = masked.replace(opener, mark_open).replace(closer, mark_close)
     found: list[str] = []
-    parts = _WORD_SPLIT_KEEP.split(masked)
+    _scan_for_globs(masked, bare_names, found, [0], 0)
+    return found
+
+
+def _scan_for_globs(masked: str, bare_names: bool, found: list[str], spent: list[int], depth: int) -> None:
     at_start = True
     git_next = False
-    pattern_next = False
-    for position, part in enumerate(parts):
-        if not part:
+    redirect = ""
+    search: _SearchArgs | None = None
+    heredocs: list[tuple[str, bool]] = []
+    position = 0
+    while position < len(masked):
+        token = _SHELL_TOKEN.match(masked, position)
+        position = token.end()
+        kind = token.lastgroup
+        if kind == "cut":
+            at_start, git_next, redirect, search = True, False, "", None
+            if token.group() == "\n" and heredocs:
+                position = _scan_heredoc_bodies(masked, position, heredocs, bare_names, found, spent)
             continue
-        if position % 2:
-            if _COMMAND_BOUNDARY.search(part):
-                at_start, git_next, pattern_next = True, False, False
+        if kind == "redirect":
+            redirect = token.group().lstrip("0123456789")
             continue
-        if not bare_names:
-            low = part.lower()
-            quote = parts[position - 1][-1:] if position else ""
-            after = parts[position + 1][:1] if position + 1 < len(parts) else ""
-            quoted = quote in ("'", '"') and after == quote
-            if pattern_next:
-                if part.startswith("-"):
-                    continue
-                pattern_next = False
-                if quoted:
-                    continue
-            if git_next:
-                git_next = False
-                if low == "grep":
-                    pattern_next = True
-                    continue
-            elif at_start:
-                if low == "git":
-                    git_next, at_start = True, False
-                    continue
-                at_start = low in _WRAPPER_WORDS
-                if low in _SEARCH_COMMANDS:
-                    pattern_next = True
-                    continue
-        if not word_is_candidate(part, bare_names):
+        if kind != "word":
             continue
-        word = part.replace(_IN_QUOTE_SPACE, " ")
-        for opener, closer, mark_open, mark_close in (("[:", ":]", "\x01", "\x02"),
-                                                     ("[=", "=]", "\x03", "\x04")):
-            word = word.replace(mark_open, opener).replace(mark_close, closer)
-        if _glob_names_sensitive(word):
-            found.append(word)
-    return found
+        raw = token.group()
+        text = _unquote(raw)
+        if depth < _SEARCH_DEPTH and '"' in raw and ("$(" in raw or "`" in raw):
+            _scan_for_globs(raw.replace('"', " "), bare_names, found, spent, depth + 1)
+        if redirect:
+            if redirect == "<<" and depth < _SEARCH_DEPTH:
+                delimiter = _unquote(text)
+                heredocs.append((delimiter.lstrip("-"), delimiter.startswith("-")))
+            redirect = ""
+        elif bare_names:
+            pass
+        elif search:
+            checked = search.word_to_check(raw, text)
+            if checked is None:
+                continue
+            text = checked
+        elif git_next:
+            git_next = False
+            if text.lower() == "grep":
+                search = _SearchArgs("git")
+                continue
+        elif at_start:
+            low = text.lower()
+            if low == "git":
+                git_next, at_start = True, False
+                continue
+            if text == "$" or _ASSIGNMENT.match(text):
+                continue
+            at_start = low in _WRAPPER_WORDS
+            if low in _SEARCH_OPTIONS and low != "git":
+                search = _SearchArgs(low)
+                continue
+        for part in _WORD_PARTS.split(text):
+            if not word_is_candidate(part, bare_names):
+                continue
+            word = part
+            for opener, closer, mark_open, mark_close in (("[:", ":]", "\x01", "\x02"),
+                                                         ("[=", "=]", "\x03", "\x04")):
+                word = word.replace(mark_open, opener).replace(mark_close, closer)
+            if _glob_names_sensitive(word, spent):
+                found.append(word)
 
 
 def word_is_candidate(word: str, bare_names: bool) -> bool:
@@ -826,8 +962,11 @@ def decide(payload: dict) -> str | None:
         for value in values:
             if any(is_sensitive(path) for path in (value, *paths_in_command(value))):
                 return _reason(value)
-            if globs_naming_sensitive(value, bare_names=True):
-                return _reason(value)
+            try:
+                if globs_naming_sensitive(value, bare_names=True):
+                    return _reason(value)
+            except _GlobBudgetSpent:
+                return _GLOB_BUDGET_REFUSAL
         return None
     if tool in SHELL_TOOLS:
         command = tool_input.get("command") or ""
@@ -837,8 +976,12 @@ def decide(payload: dict) -> str | None:
         for path in paths_in_command(command):
             if is_sensitive(path):
                 return _reason(path)
-        for word in globs_naming_sensitive(command):
-            return _reason(word)
+        try:
+            globs = globs_naming_sensitive(command)
+        except _GlobBudgetSpent:
+            return _GLOB_BUDGET_REFUSAL
+        if globs:
+            return _reason(globs[0])
         why = refusal_for_command(command)
         if why:
             return (f"keyfence blocked this command: {why}. Secrets must not enter the model "

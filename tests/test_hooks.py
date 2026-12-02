@@ -166,6 +166,9 @@ def test_a_glob_that_stands_in_for_a_character_of_the_name_is_refused():
     "rg --hidden -g .en? -v ZZZ",
     "grep -r --include .en? -v ZZZ .",
     'grep foo ".e*"',
+    'cat .e"n"?',
+    'cat ".en"?',
+    "cat .\\en?",
 ])
 def test_a_glob_that_only_the_shell_can_resolve_is_refused(command):
     assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
@@ -229,6 +232,9 @@ def test_a_glob_that_only_the_shell_can_resolve_is_refused(command):
     'grep -rn "from .*config import" .',
     'rg "const api_?key =" src',
     "sed -E 's/api_?key/apiKey/g' app.py",
+    "jq '.[] | .e*' f.json",
+    "cat <<EOF\nit's\nEOF\nls .*",
+    "echo \"it's\"; ls .*",
 ])
 def test_a_glob_that_cannot_reach_a_secret_file_is_allowed(command):
     assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}}) is None
@@ -247,9 +253,47 @@ def test_a_glob_that_reaches_an_ordinary_name_too_is_allowed():
     'git grep -n "key.*=" -- \'*.py\'',
     'grep "id_*" src',
     'ack "cred.*" src',
+    'FOO=1 grep "id_*" src',
+    'grep -A 3 "id_*" src',
+    'grep -r 2>/dev/null "cred.*" src',
+    "grep -e foo -e 'id_*' src",
+    "grep --regexp='id_*' src",
+    "rg -e 'cred.*' -g '*.py'",
 ])
 def test_the_pattern_of_a_search_command_is_not_read_as_a_file_glob(command):
     assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}}) is None
+
+
+@pytest.mark.parametrize("command", [
+    "grep -rh --include='.en?' '' .",
+    "rg --hidden -g '.en?' ''",
+    "git grep -h '' -- '.en?'",
+    "ag '' -G '.en?'",
+    "grep -e '' ''.en?''",
+    "grep -vex '.en?'",
+    "git grep -vex '.en?'",
+    "git grep -e x -- '.en?'",
+    "rg -g'.en?' x",
+    "rg --glob='.en?' x",
+    "grep -f '.en?' x",
+])
+def test_a_word_that_the_search_command_expands_itself_is_not_read_as_its_pattern(command):
+    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+
+
+@pytest.mark.parametrize("command", [
+    "echo it\\'s && cat .en? && echo it\\'s",
+    'echo \\" ; cat .en? ; echo \\"',
+    "# it's\ncat .en?\n# it's",
+    "cat <<X\nit's\nX\ncat .en?\necho '",
+    "cat <<-X\n\tit's\n\tX\ncat .en?",
+])
+def test_a_quote_that_the_shell_does_not_pair_does_not_hide_a_command(command):
+    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+
+
+def test_a_long_heredoc_run_is_decided():
+    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": "cat <<A\n" + "cat <<A\n" * 3000}}) is None
 
 
 def test_a_path_after_a_search_pattern_is_still_read_as_a_glob():
@@ -306,11 +350,20 @@ def test_many_globs_are_decided_quickly():
             ("cat ." + "[[::" * 5000, False),
             ("cat " + "[a" * 5000, False),
             ("cat " + "[" * 3000, False),
-            ("cat ./[" + "[:" * 6000 + "x]", False)):
+            ("cat ./[" + "[:" * 6000 + "x]", False),
+            ("cat " + " ".join("./" + ("?" * 7 + "*") * 31 + "?" * 30 + "zq" + str(i) for i in range(350)), True),
+            ("cat " + " ".join("." + ("?" * 30 + "*") * 8 + str(i) for i in range(2000)), True)):
         started = time.perf_counter()
         decision = hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
         assert time.perf_counter() - started < 2.0, command[:40]
         assert bool(decision) is refused, command[:40]
+
+
+def test_too_many_wildcards_are_refused_as_too_slow_to_check():
+    command = "cat " + " ".join("./" + ("?" * 7 + "*") * 31 + "?" * 30 + "zq" + str(i) for i in range(350))
+    assert "would take too long" in hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+    glob = " ".join("./" + ("?" * 7 + "*") * 31 + "?" * 30 + "zq" + str(i) for i in range(350))
+    assert "would take too long" in hooks.decide({"tool_name": "Grep", "tool_input": {"pattern": "x", "glob": glob}})
 
 
 def test_paths_in_command():
