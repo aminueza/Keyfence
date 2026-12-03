@@ -1200,7 +1200,118 @@ def _secret_command(command: str, lines: list[int], ends: list[int]):
     return None
 
 
+_WRAPPER_TOKEN = re.compile(r"[\"'({`$]*" + _WRAPPER_PATH + r"(?:" + _PREFIX_WORD + r"|[A-Za-z_]\w*=[\s\S]*)",
+                            re.IGNORECASE)
+_OPTIONAL_VALUE_TOKEN = re.compile(r"[\"'({`$]*" + _WRAPPER_PATH + r"(?:sudo|xargs|nohup|time|nice|exec)",
+                                   re.IGNORECASE)
+_OPTIONAL_VALUE_NAME = re.compile(r"sudo|xargs|nohup|time|nice|exec", re.IGNORECASE)
+_ASSIGNMENT_TOKEN = re.compile(r"[\"'({`$]*[A-Za-z_]\w*=")
+_SEARCH_START = re.compile(r"[;&|(`{]|\b(?:then|do|else)\b", re.IGNORECASE)
+_TRAILING_START = re.compile(r"(?:[;&|(`{]|\b(?:then|do|else))\Z", re.IGNORECASE)
+_DURATION = re.compile(r"\d+(?:\.\d+)?[smhd]?", re.IGNORECASE)
+_WRAPPER_READING_LIMIT = 1 << 21
+_COMMAND_END = re.compile(r"[;&|]")
+
+
+def _scan_value(text: str, quote: str, depth: int) -> tuple[str, int, bool]:
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if char == "\\" and quote != "'":
+            index += 2
+            continue
+        if quote:
+            if char == quote[-1]:
+                quote = ""
+            elif quote == '"' and char in "({":
+                depth += 1
+            elif quote == '"' and char in ")}":
+                depth = max(depth - 1, 0)
+        elif char in "\"'":
+            quote = "$'" if char == "'" and text[index - 1:index] == "$" else char
+        elif char in "({":
+            depth += 1
+        elif char in ")}":
+            depth = max(depth - 1, 0)
+        index += 1
+    return quote, depth, index > len(text)
+
+
+def _chain_reading(command: str, pairs: int, starts: list[tuple[int, int]], end: int) -> int:
+    if not any(pairs - before > 2 for before, _ in starts):
+        return 0
+    stop = _COMMAND_END.search(command, end)
+    end = (stop.start() if stop else len(command)) + _SEGMENT_SCAN_LIMIT
+    return sum(2 ** min(pairs - before, 40) * (end - at) for before, at in starts if pairs - before > 2)
+
+
+def _too_many_wrapper_readings(command: str) -> bool:
+    if not _OPTIONAL_VALUE_NAME.search(command):
+        return False
+    readings = 0
+    pairs, starts, state, optional, skip, timeout, value = 0, [], None, False, 0, False, None
+    end, before = 0, 0
+    for match in re.finditer(r"\S+", command):
+        token = match.group()
+        lines = command.count("\n", end, match.start())
+        found = len(_SEARCH_START.findall(token))
+        first, end = end == 0, match.end()
+        option = token.startswith("-")
+        word = token if option or _WRAPPER_TOKEN.fullmatch(token) else _SEARCH_START.split(token)[-1] or token
+        wrapper = not option and _WRAPPER_TOKEN.fullmatch(word) is not None
+        if state is None:
+            if not wrapper:
+                before = _TRAILING_START.search(token) is not None
+                continue
+            pairs, starts = 0, [(0, match.start())] * (first + lines + (found > 0) + before)
+        else:
+            starts.extend([(pairs, match.start())] * (found + lines))
+        inside = value is not None
+        if inside:
+            quote, depth, escaped = _scan_value(token, *value)
+            value = (quote, depth) if quote or depth or escaped else None
+        if option:
+            skip = max(skip - 1, 0)
+            state = "option"
+            continue
+        if wrapper:
+            if state == "option" and optional:
+                pairs += 1
+            name = word.lower()
+            tail = _SEARCH_START.split(token)[-1]
+            optional = optional or any(_OPTIONAL_VALUE_TOKEN.fullmatch(part) for part in (word, tail))
+            timeout = name.endswith("timeout")
+            if name.endswith("aws-vault"):
+                skip = _AWS_VAULT_WORDS
+            elif not name.endswith("exec"):
+                skip = 0
+            if not inside and _ASSIGNMENT_TOKEN.match(word):
+                quote, depth, escaped = _scan_value(word, "", 0)
+                value = (quote, depth) if quote or depth or escaped else None
+            state = "wrapper"
+            continue
+        if state == "option":
+            state = "value"
+            continue
+        if inside:
+            continue
+        if skip:
+            skip -= 1
+            continue
+        if timeout and _DURATION.fullmatch(word):
+            continue
+        readings += _chain_reading(command, pairs, starts, match.start())
+        if readings > _WRAPPER_READING_LIMIT:
+            return True
+        pairs, starts, state, optional, skip, timeout = 0, [], None, False, 0, False
+        before = _TRAILING_START.search(token) is not None
+    return readings + _chain_reading(command, pairs, starts, len(command)) > _WRAPPER_READING_LIMIT
+
+
 def refusal_for_command(command: str) -> str | None:
+    if _too_many_wrapper_readings(command):
+        return ("it puts so many options followed by another wrapper (as in `sudo -n sudo -n`) in front of "
+                "its commands that keyfence cannot read in time which command they run")
     dump = [m for m in _DUMP_COMMANDS.finditer(command)
             if not _FUNCTION_OPTION.search(m.group("opts") or "")]
     ends = [m.end() for m in _SEGMENT_END.finditer(command)]

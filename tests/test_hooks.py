@@ -937,6 +937,13 @@ def test_the_path_and_the_glob_of_a_grep_call_share_the_total_expansion_limit():
     "xargs -I aws-vault exec gh auth status gh auth token",
     "sudo -i aws-vault exec kubectl config view -- kubectl get secret x -o yaml",
     "sudo -E aws-vault exec --region doppler secrets -- vault kv get secret/--only-names",
+    "sudo -n gh auth token", "sudo -n sudo -n gh auth token", "sudo -n " * 4000 + "gh auth token",
+    "aws-vault exec prod -- sudo -n gh auth token", "aws-vault exec " + "sudo -n " * 200 + "gh auth token",
+    "sudo -u nice gh auth token", "sudo -n nice -n 5 gh auth token", "xargs -I {} gh auth token",
+    "sudo -n env -i gh auth token", "sudo -E env FOO=1 gh auth token", "sudo -n X=1 gh auth token",
+    "sudo -n timeout 5 gh auth token", "sudo -n command gh auth token", "sudo -n eval gh auth token",
+    "sudo -g sh gh auth token", "sudo -u root gh auth token", "sudo -n sh -c 'gh auth token'",
+    "nice -n 5 sudo -u root -E env -i timeout 5 gh auth token",
 ])
 def test_bash_commands_that_print_secrets_are_blocked(command):
     reason = hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
@@ -1137,6 +1144,60 @@ def test_many_chained_command_wrappers_are_decided_quickly():
         started = time.perf_counter()
         hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
         assert time.perf_counter() - started < 1
+
+
+@pytest.mark.parametrize("unit", [
+    "sudo -n ", "nice -n ", "xargs -I ", "time -p ", "nohup -x ", "exec -c ", "sudo -n env ", "sudo -n X=1 ",
+    "sudo -n timeout ", "sudo -n timeout 5 ", "sudo -n doas ", "sudo -n stdbuf ", "sudo -n command ",
+    "sudo -n eval ", "sudo -n aws-vault exec ", "sudo -n aws-vault exec prod ", "env sudo -n ", "sudo -n sh -c ",
+    "bash -c sudo -n ", "sudo -u x -n ", "sudo -n sudo -n ls; ", "sudo -n sudo -n ls\n",
+    'sudo -n env X="a b" ', "sudo -n X='a b' ", "sudo -n X=$(a (b c)) ", "sudo -n X=a\\ b ",
+    "sudo -n sudo timeout -k 5 10 ", "sudo -n sudo timeout 1 2 3 4 5 6 7 8 9 ", "SUDO -n ", "Sudo -n Env ",
+    "sudo -n sudo aws-vault exec --duration 1h prod ", "a;sudo -n ", "sudo -n sudo env -u X ",
+    "sudo -n sudo doas -u root ", "sudo -n sudo stdbuf -o L ", "sudo -n;x ", "sudo -n|sudo ",
+    "x-do/bin/sudo -n ", "sudo -n sudo -n X=$'\\' ' ", "sudo -n sudo -n X=${A:-a b} ",
+])
+@pytest.mark.parametrize("head", ["", "aws-vault exec "])
+def test_a_wrapper_option_repeated_many_times_is_refused_quickly(unit, head):
+    command = head + unit * 4000 + "ls"
+    started = time.perf_counter()
+    reason = hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+    assert time.perf_counter() - started < 1, unit
+    assert reason and "so many options followed by another wrapper" in reason, unit
+
+
+@pytest.mark.parametrize("command", [
+    "sudo -n x; " * 4000 + "sudo -n " * 13 + "ls", "sudo -n x\n" * 4000 + "sudo -n " * 13 + "ls",
+    'sudo -n X=" ' + "sudo -n " * 30 + "ls",
+    "sudo -n X=( " + "sudo -n " * 30 + "ls", "\n" * 4000 + "sudo -n " * 13 + "ls",
+    "sudo -n x" + "\n" * 4000 + "sudo -n " * 13 + "ls", "sudo -n x-do " * 400 + "sudo -n " * 13 + "ls",
+    "sudo -n a.THEN " * 400 + "sudo -n " * 13 + "ls", "sudo -n " * 12 + "sudo " + "nice " * 2000 + "ls",
+    ("sudo -n" + "x" * 2000 + " ") * 13 + "ls", ("sudo -n" + " " * 2000) * 13 + "ls", "sudo -n " * 13 + "ls",
+    "sudo -n " * 13 + "sudo aws -x" + "y" * 2000, "echo X=1;" + "sudo -n " * 13 + "ls",
+    "sudo -n " * 13 + "sudo kubectl" + (" -v" + "1" * 500) * 20,
+])
+def test_a_chain_read_again_from_many_starts_is_refused_quickly(command):
+    started = time.perf_counter()
+    reason = hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+    assert time.perf_counter() - started < 1
+    assert reason and "so many options followed by another wrapper" in reason
+
+
+@pytest.mark.parametrize("command", [
+    "sudo -n " * 12 + "ls", "sudo -n env " * 11 + "ls", "xargs -I X=1 " * 11 + "ls",
+    "ls;\nsudo -n " + "sudo -n " * 10 + "ls",
+    "sudo -n " * 2 + "sudo aws -x" + "y" * 100000, "sudo -n " * 6 + "sudo aws -x" + "y" * 1000,
+    "echo " + "sudo -n " * 4000 + "ls", 'X="' + " a" * 50000,
+    "sudo -n sudo -n ls; " * 6 + "ls", ("sudo -n env " * 10 + "ls; ") * 2,
+    "sudo -n x; " * 200 + "sudo -n " * 3 + "ls", "sudo -n x\n" * 100 + "sudo -n " * 5 + "ls",
+    "sudo -n x then " * 4000 + "sudo -n " * 12 + "ls",
+    "sudo -E env X=1 make\n" * 5000, "xargs -0 sudo rm -f; " * 2000, "find . -exec sudo -n chmod 600 {} +\n" * 2000,
+    "sh -c " * 4000 + "ls", "sudo -n 'sudo' " * 4000 + "ls", "sudo -n sudo -n ls && " * 4000 + "ls",
+])
+def test_a_few_wrapper_options_and_long_scripts_are_still_read(command):
+    started = time.perf_counter()
+    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}}) is None
+    assert time.perf_counter() - started < 2
 
 
 @pytest.mark.parametrize("piece", [" {aws -x", " (aws -x", " (kubectl -o", " (op ", " {op --a",
