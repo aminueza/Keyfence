@@ -944,6 +944,36 @@ def test_bash_commands_that_print_secrets_are_blocked(command):
 
 
 @pytest.mark.parametrize("command", [
+    "gh \\\nauth token", "doppler \\\nsecrets", "gh auth \\\ntoken", "gh \\\r\nauth token",
+    "aws --region x \\\nsecretsmanager get-secret-value --secret-id y",
+    "echo hi && gh \\\n  auth token", 'echo "$(gh \\\nauth token)"', "echo `gh \\\nauth token`",
+    "en\\\nv", "export -\\\np", "kubectl get secret x \\\n-o yaml", "op \\\nread op://v/i/f",
+    "gh \\\n\\\nauth token", "cat .e\\\nnv", "cat .e\\\n*", "cat ~/.ss\\\nh/id_rsa", "cat .e\\\r\nnv",
+])
+def test_a_backslash_newline_does_not_hide_what_bash_joins(command):
+    reason = hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+    assert reason and "keyfence blocked" in reason
+
+
+@pytest.mark.parametrize("command", [
+    "echo 'a \\\nb'", "cat <<'EOF'\nfoo \\\nbar\nEOF", "cat <<EOF\nfoo \\\nbar\nEOF", "make \\\n  test",
+    "gh \\\nauth status", "doppler \\\nsecrets --only-names", "echo a\\\\\nb", "git commit -m 'x' \\\n  --amend",
+    "echo $'a\\\\' \\\n  done", "docker run \\\n  -e FOO=1 \\\n  image",
+])
+def test_a_backslash_newline_in_an_ordinary_command_passes(command):
+    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}}) is None
+
+
+@pytest.mark.parametrize("piece", ["echo a \\\n", "x \\\r\n", "'a \\\n' ", '"a \\\n" '])
+def test_a_100_kb_command_of_continued_lines_is_decided_quickly(piece):
+    command = piece * (100_000 // len(piece)) + "\ngh auth token"
+    started = time.perf_counter()
+    reason = hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+    assert time.perf_counter() - started < 4
+    assert reason and "keyfence blocked" in reason
+
+
+@pytest.mark.parametrize("command", [
     "env FOO=1 python app.py", "printenv HOME", "printenv PATH", "set -e; pytest", "set -o pipefail && make",
     "export PATH=/x:$PATH", "export FOO=bar", "aws s3 ls", "kubectl get pods", "kubectl get secrets",
     "kubectl describe secret db", "kubectl config view", "vault status", "op --version", "op item get abc",

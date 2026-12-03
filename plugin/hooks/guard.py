@@ -1200,7 +1200,54 @@ def _secret_command(command: str, lines: list[int], ends: list[int]):
     return None
 
 
+def _joined_lines(command: str) -> str:
+    if "\\\n" not in command and "\\\r\n" not in command:
+        return command
+    pieces = []
+    start = index = 0
+    length = len(command)
+    close = ""
+    while index < length:
+        char = command[index]
+        if close == "'":
+            if char == "'":
+                close = ""
+        elif close == "$'":
+            if char == "\\":
+                index += 1
+            elif char == "'":
+                close = ""
+        elif char == "\\":
+            skip = 2 if command.startswith("\n", index + 1) else 3 if command.startswith("\r\n", index + 1) else 0
+            if skip:
+                pieces.append(command[start:index])
+                index += skip
+                start = index
+                continue
+            index += 1
+        elif char == "'" and close != '"':
+            close = "$'" if command[index - 1:index] == "$" else "'"
+        elif char == '"':
+            close = "" if close == '"' else '"'
+        index += 1
+    pieces.append(command[start:])
+    return "".join(pieces)
+
+
+def _as_written_and_joined(command: str) -> tuple[str, ...]:
+    joined = _joined_lines(command)
+    return (command,) if joined == command else (command, joined)
+
+
 def refusal_for_command(command: str) -> str | None:
+    for text in _as_written_and_joined(command):
+        why = _refusal_for_text(text)
+        if why:
+            return why
+    return None
+
+
+def _refusal_for_text(command: str) -> str | None:
     dump = [m for m in _DUMP_COMMANDS.finditer(command)
             if not _FUNCTION_OPTION.search(m.group("opts") or "")]
     ends = [m.end() for m in _SEGMENT_END.finditer(command)]
@@ -1249,15 +1296,16 @@ def decide(payload: dict) -> str | None:
         oversized = _refusal_for_too_many_bracket_classes(command)
         if oversized:
             return oversized
-        for path in paths_in_command(command):
-            if is_sensitive(path):
-                return _reason(path)
-        try:
-            globs = globs_naming_sensitive(command)
-        except _GlobBudgetSpent:
-            return _GLOB_BUDGET_REFUSAL
-        if globs:
-            return _reason(globs[0])
+        for text in _as_written_and_joined(command):
+            for path in paths_in_command(text):
+                if is_sensitive(path):
+                    return _reason(path)
+            try:
+                globs = globs_naming_sensitive(text)
+            except _GlobBudgetSpent:
+                return _GLOB_BUDGET_REFUSAL
+            if globs:
+                return _reason(globs[0])
         why = refusal_for_command(command)
         if why:
             return (f"keyfence blocked this command: {why}. Secrets must not enter the model "
