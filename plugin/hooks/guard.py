@@ -756,18 +756,15 @@ _WRAPPER_WORDS = frozenset(("sudo", "doas", "env", "command", "builtin", "eval",
                             "nice", "nohup", "xargs", "timeout", "stdbuf", "aws-vault", "sh",
                             "bash", "zsh", "dash", "ksh"))
 _TEXT_COMMANDS = frozenset(("echo", "printf", "sed", "awk", "gawk", "mawk", "nawk"))
-_REPARSING_WORDS = frozenset(("eval", "sh", "bash", "zsh", "dash", "ksh", "source", "."))
-_RUNS_TEXT = re.compile(
-    r"(?<![^\s;&|()`'\"<>=])(?:eval|sh|bash|zsh|dash|ksh|fish|csh|tcsh|source)(?![^\s;&|()`'\"<>])"
-    r"|(?:^|[;&|(`\n{])\s*\.(?=\s)")
+_HOLDING_HEADS = _TEXT_COMMANDS | frozenset(("cd", "true", "false", ":", "sudo", "nice", "nohup", "time"))
 _LITERAL_QUOTED = re.compile(r"(?:'[^']*'|\"[^\"\\$`]*\")+")
-_SED_ADDRESS = r"(?:\d++|\$|/(?:\\.|[^/\\\n])*+/I?)"
+_SED_ADDRESS = r"(?:\d+|\$|/(?:\\.|[^/\\\n])*/I?)"
 _PLAIN_SED = re.compile(
-    r"(?:\s*+(?:" + _SED_ADDRESS + r"(?:\s*+,\s*+" + _SED_ADDRESS + r")?+)?+\s*+!?\s*+"
-    r"(?:[dpP=]|s(?P<d>[^\s\\])(?:\\.|(?!(?P=d))[^\\\n])*+(?P=d)(?:\\.|(?!(?P=d))[^\\\n])*+(?P=d)[gpiImM0-9]*+)"
-    r"\s*+(?:[;\n]|\Z))++")
-_AWK_RUNS = re.compile(r"system|\||@load")
-_AWK_STRING = re.compile(r"\"((?:\\.|[^\"\\])*)\"")
+    r"(?:[ \t\n]*(?:" + _SED_ADDRESS + r"(?:(?=[ \t]*,)[ \t]*,[ \t]*" + _SED_ADDRESS + r")?[ \t]*)?(?:![ \t]*)?"
+    r"(?:[dpP=]|s(?P<d>[^\s\\])(?:\\.|(?!(?P=d))[^\\\n])*(?P=d)(?:\\.|(?!(?P=d))[^\\\n])*(?P=d)[gpiImM0-9]*)"
+    r"[ \t]*(?:[;\n]|\Z))+")
+_AWK_RUNS = re.compile(r"system|\||@")
+_AWK_STRING = re.compile(r"\"((?:\\.|[^\"\\])*)(?:\"|\Z)")
 
 
 def _option_table(pattern: str, file: str, value: str) -> dict[str, str]:
@@ -864,22 +861,104 @@ class _SearchArgs:
         return None if kind == "pattern" else value
 
 
+class _Held:
+    def __init__(self):
+        self.words: list[str] = []
+        self.unsafe = False
+
+
 class _TextArgs:
-    def __init__(self, command: str, may_hold: bool):
+    def __init__(self, command: str, held: _Held):
         self.command = "awk" if command.endswith("awk") else command
-        self.may_hold = may_hold
-        self.held: list[str] = []
+        self.held = held
+        self.options_done = command in ("echo", "printf")
+        self.script_seen = False
+        self.next_kind = ""
 
     def holds(self, raw: str, text: str) -> bool:
-        if self.command == "printf" and text.startswith("-v"):
-            self.may_hold = False
-        if not self.may_hold or not _LITERAL_QUOTED.fullmatch(raw):
+        literal = bool(_LITERAL_QUOTED.fullmatch(raw))
+        if self.command in ("echo", "printf"):
+            return literal
+        if self.next_kind:
+            kind, self.next_kind = self.next_kind, ""
+            return kind == "script" and self._script(text, literal)
+        if not self.options_done and text.startswith("-") and text != "-":
+            self._option(text)
             return False
+        if self.script_seen:
+            return False
+        self.script_seen = True
+        return self._script(text, literal)
+
+    def _script(self, text: str, literal: bool) -> bool:
         if self.command == "sed":
-            return bool(_PLAIN_SED.fullmatch(text))
-        if self.command == "awk":
-            return not _AWK_RUNS.search(text)
-        return True
+            plain = not text or bool(_PLAIN_SED.fullmatch(text))
+        else:
+            plain = not _AWK_RUNS.search(text)
+        if not plain:
+            self.held.unsafe = True
+        return plain and literal and bool(text)
+
+    def _option(self, text: str) -> None:
+        if text == "--":
+            self.options_done = True
+            return
+        if self.command == "sed":
+            self._sed_option(text)
+        else:
+            self._awk_option(text)
+
+    def _sed_option(self, text: str) -> None:
+        name, equals, _ = text.partition("=")
+        if text.startswith("--"):
+            if name.startswith("--e"):
+                self._expect_script(equals)
+            elif name.startswith("--f"):
+                self.held.unsafe = True
+            elif name.startswith("--l") and not equals:
+                self.next_kind = "value"
+            return
+        letters = text[1:]
+        for at, letter in enumerate(letters, 1):
+            if letter == "f":
+                self.held.unsafe = True
+                return
+            if letter == "e":
+                self._expect_script(at < len(letters))
+                return
+            if letter in "il":
+                if letter == "l" and at == len(letters):
+                    self.next_kind = "value"
+                return
+
+    def _expect_script(self, attached: bool | str) -> None:
+        self.script_seen = True
+        if attached:
+            self.held.unsafe = True
+        else:
+            self.next_kind = "script"
+
+    def _awk_option(self, text: str) -> None:
+        name, equals, _ = text.partition("=")
+        if text.startswith("--"):
+            if any(option.startswith(name) for option in ("--file", "--source", "--include", "--exec", "--load")):
+                self.held.unsafe = True
+            elif any(option.startswith(name) for option in ("--assign", "--field-separator")) and not equals:
+                self.next_kind = "value"
+            return
+        letters = text[1:]
+        for at, letter in enumerate(letters, 1):
+            if letter in "feEilW":
+                self.held.unsafe = True
+                return
+            if letter in "vFdop":
+                if letter in "vF" and at == len(letters):
+                    self.next_kind = "value"
+                return
+
+
+def _single_quoted_out(match: re.Match) -> str:
+    return "" if match.group(2) is not None else match.group(0)
 
 
 def _check_word(text: str, bare_names: bool, found: list[str], budget: _Budget) -> None:
@@ -895,7 +974,7 @@ def _check_word(text: str, bare_names: bool, found: list[str], budget: _Budget) 
 
 
 def _scan_heredoc_bodies(masked: str, position: int, heredocs: list[tuple[str, bool]], bare_names: bool,
-                         found: list[str], budget: _Budget, held: list[str]) -> int:
+                         found: list[str], budget: _Budget, held: _Held) -> int:
     pending = heredocs[:]
     heredocs.clear()
     for delimiter, tabs in pending:
@@ -922,25 +1001,22 @@ def globs_naming_sensitive(command: str, bare_names: bool = False) -> list[str]:
                                                  ("[=", "=]", "\x03", "\x04")):
         masked = masked.replace(opener, mark_open).replace(closer, mark_close)
     found: list[str] = []
-    held: list[str] = []
+    held = _Held()
     budget = _Budget()
     _scan_for_globs(masked, bare_names, found, budget, 0, held)
-    if held and _RUNS_TEXT.search(masked):
-        for text in held:
+    if held.unsafe:
+        for text in held.words:
             _check_word(text, bare_names, found, budget)
     return found
 
 
 def _scan_for_globs(masked: str, bare_names: bool, found: list[str], budget: _Budget, depth: int,
-                    held: list[str]) -> None:
+                    held: _Held) -> None:
     at_start = True
     git_next = False
     redirect = ""
     search: _SearchArgs | None = None
     text_args: _TextArgs | None = None
-    reparsed = False
-    parens = 0
-    in_backticks = False
     heredocs: list[tuple[str, bool]] = []
     position = 0
     while position < len(masked):
@@ -948,21 +1024,10 @@ def _scan_for_globs(masked: str, bare_names: bool, found: list[str], budget: _Bu
         position = token.end()
         kind = token.lastgroup
         if kind == "cut":
-            cut = token.group()
-            if text_args:
-                if cut == "|" or (cut == "(" and ">" in redirect):
-                    for text in text_args.held:
-                        _check_word(text, bare_names, found, budget)
-                else:
-                    held.extend(text_args.held)
-            if cut == "(":
-                parens += 1
-            elif cut == ")" and parens:
-                parens -= 1
-            elif cut == "`":
-                in_backticks = not in_backticks
-            at_start, git_next, redirect, search, text_args, reparsed = True, False, "", None, None, False
-            if cut == "\n" and heredocs:
+            if token.group() == "`":
+                held.unsafe = True
+            at_start, git_next, redirect, search, text_args = True, False, "", None, None
+            if token.group() == "\n" and heredocs:
                 position = _scan_heredoc_bodies(masked, position, heredocs, bare_names, found, budget, held)
             continue
         if kind == "redirect":
@@ -972,6 +1037,8 @@ def _scan_for_globs(masked: str, bare_names: bool, found: list[str], budget: _Bu
             continue
         raw = token.group()
         text = _unquote(raw)
+        if "$" in _QUOTE_PIECE.sub(_single_quoted_out, raw):
+            held.unsafe = True
         if depth < _SEARCH_DEPTH and '"' in raw and ("$(" in raw or "`" in raw):
             _scan_for_globs(raw.replace('"', " "), bare_names, found, budget, depth + 1, held)
         if redirect:
@@ -983,7 +1050,7 @@ def _scan_for_globs(masked: str, bare_names: bool, found: list[str], budget: _Bu
             pass
         elif text_args:
             if text_args.holds(raw, text):
-                text_args.held.append(text)
+                held.words.append(text)
                 continue
             if text_args.command == "awk" and depth < _SEARCH_DEPTH and _AWK_RUNS.search(text):
                 for literal in _AWK_STRING.findall(text):
@@ -1000,23 +1067,22 @@ def _scan_for_globs(masked: str, bare_names: bool, found: list[str], budget: _Bu
                 continue
         elif at_start:
             low = text.lower()
+            if text != "$" and not _ASSIGNMENT.match(text) and low not in _HOLDING_HEADS:
+                held.unsafe = True
             if low == "git":
                 git_next, at_start = True, False
                 continue
             if text == "$" or _ASSIGNMENT.match(text):
                 continue
             at_start = low in _WRAPPER_WORDS
-            reparsed = reparsed or low in _REPARSING_WORDS
             if low in _SEARCH_OPTIONS and low != "git":
                 search = _SearchArgs(low)
                 continue
             if low in _TEXT_COMMANDS:
                 at_start = False
-                text_args = _TextArgs(low, not (reparsed or in_backticks or parens))
+                text_args = _TextArgs(low, held)
                 continue
         _check_word(text, bare_names, found, budget)
-    if text_args:
-        held.extend(text_args.held)
 
 
 def word_is_candidate(word: str, bare_names: bool) -> bool:
