@@ -1200,6 +1200,28 @@ def _secret_command(command: str, lines: list[int], ends: list[int]):
     return None
 
 
+def refusal_for_command(command: str) -> str | None:
+    dump = [m for m in _DUMP_COMMANDS.finditer(command)
+            if not _FUNCTION_OPTION.search(m.group("opts") or "")]
+    ends = [m.end() for m in _SEGMENT_END.finditer(command)]
+    if (dump or _PROC_ENVIRON.search(command) or _prints_a_named_variable(command, ends)
+            or ("env" in command and _OPTION_DUMPS.search(command))):
+        return "it prints environment variables that hold the secrets keyfence protects"
+    if _shows_the_gh_token(_SEGMENT_END.split(command)):
+        return "`gh auth status -t` prints secret values"
+    if _op_item_get_as_json(command):
+        return "`OP_FORMAT=json op item get` prints secret values"
+    m = _secret_command(command, [m.start() for m in _NEWLINE.finditer(command)], ends)
+    if m:
+        return f"`{m.group('cmd')}` prints secret values"
+    m = _UNCHECKED_COMMANDS.search(command)
+    if m:
+        return (f"this `{m.group('cmd')}` command has more options or characters than keyfence reads "
+                f"({_OPTION_LIMIT} options, {_SEGMENT_SCAN_LIMIT} characters), so it cannot tell whether "
+                "the command prints secret values")
+    return None
+
+
 _CONTINUATION = re.compile(r"\\\r?\n")
 _COMMAND_START_CHARS = ("", " ", "\t", "\n", ";", "&", "|", "(")
 _HEREDOC_START = re.compile(r"<<(?!<)(-?)[ \t]*((?:\\.|'[^'\n]*'|\"[^\"\n]*\"|[^ \t\n;&|()<>`'\"\\])+)")
@@ -1406,36 +1428,6 @@ def _as_written_and_joined(command: str) -> tuple[str, ...]:
     return tuple(readings)
 
 
-def refusal_for_command(command: str) -> str | None:
-    for text in _as_written_and_joined(command):
-        why = _refusal_for_text(text)
-        if why:
-            return why
-    return None
-
-
-def _refusal_for_text(command: str) -> str | None:
-    dump = [m for m in _DUMP_COMMANDS.finditer(command)
-            if not _FUNCTION_OPTION.search(m.group("opts") or "")]
-    ends = [m.end() for m in _SEGMENT_END.finditer(command)]
-    if (dump or _PROC_ENVIRON.search(command) or _prints_a_named_variable(command, ends)
-            or ("env" in command and _OPTION_DUMPS.search(command))):
-        return "it prints environment variables that hold the secrets keyfence protects"
-    if _shows_the_gh_token(_SEGMENT_END.split(command)):
-        return "`gh auth status -t` prints secret values"
-    if _op_item_get_as_json(command):
-        return "`OP_FORMAT=json op item get` prints secret values"
-    m = _secret_command(command, [m.start() for m in _NEWLINE.finditer(command)], ends)
-    if m:
-        return f"`{m.group('cmd')}` prints secret values"
-    m = _UNCHECKED_COMMANDS.search(command)
-    if m:
-        return (f"this `{m.group('cmd')}` command has more options or characters than keyfence reads "
-                f"({_OPTION_LIMIT} options, {_SEGMENT_SCAN_LIMIT} characters), so it cannot tell whether "
-                "the command prints secret values")
-    return None
-
-
 def decide(payload: dict) -> str | None:
     tool = str(payload.get("tool_name", "")).lower()
     tool_input = payload.get("tool_input") or {}
@@ -1459,11 +1451,11 @@ def decide(payload: dict) -> str | None:
                 return _GLOB_BUDGET_REFUSAL
         return None
     if tool in SHELL_TOOLS:
-        command = tool_input.get("command") or ""
-        oversized = _refusal_for_too_many_bracket_classes(command)
-        if oversized:
-            return oversized
-        for text in _as_written_and_joined(command):
+        readings = _as_written_and_joined(tool_input.get("command") or "")
+        for text in readings:
+            oversized = _refusal_for_too_many_bracket_classes(text)
+            if oversized:
+                return oversized
             for path in paths_in_command(text):
                 if is_sensitive(path):
                     return _reason(path)
@@ -1473,10 +1465,11 @@ def decide(payload: dict) -> str | None:
                 return _GLOB_BUDGET_REFUSAL
             if globs:
                 return _reason(globs[0])
-        why = refusal_for_command(command)
-        if why:
-            return (f"keyfence blocked this command: {why}. Secrets must not enter the model "
-                    "context. Ask the user to run it themselves if the output is needed.")
+        for text in readings:
+            why = refusal_for_command(text)
+            if why:
+                return (f"keyfence blocked this command: {why}. Secrets must not enter the model "
+                        "context. Ask the user to run it themselves if the output is needed.")
     return None
 
 
