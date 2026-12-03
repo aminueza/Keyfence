@@ -944,13 +944,41 @@ def test_bash_commands_that_print_secrets_are_blocked(command):
 
 
 @pytest.mark.parametrize("command", [
-    "gh \\\nauth token", "doppler \\\nsecrets", "gh auth \\\ntoken", "gh \\\r\nauth token",
+    "gh \\\nauth token", "doppler \\\nsecrets", "gh auth \\\ntoken",
     "aws --region x \\\nsecretsmanager get-secret-value --secret-id y",
     "echo hi && gh \\\n  auth token", 'echo "$(gh \\\nauth token)"', "echo `gh \\\nauth token`",
     "en\\\nv", "export -\\\np", "kubectl get secret x \\\n-o yaml", "op \\\nread op://v/i/f",
-    "gh \\\n\\\nauth token", "cat .e\\\nnv", "cat .e\\\n*", "cat ~/.ss\\\nh/id_rsa", "cat .e\\\r\nnv",
+    "gh \\\n\\\nauth token", "cat .e\\\nnv", "cat .e\\\n*", "cat ./id_rs\\\na", "cat ./server.pe\\\nm",
+    "cat .npmr\\\nc",
 ])
 def test_a_backslash_newline_does_not_hide_what_bash_joins(command):
+    reason = hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+    assert reason and "keyfence blocked" in reason
+
+
+@pytest.mark.parametrize("command", [
+    "# don't\ngh \\\nauth token", "cat <<EOF\ndon't\nEOF\ngh \\\nauth token",
+    "cat <<-EOF\n\tdon't\n\tEOF\ngh \\\nauth token", "echo \\$'a\\' ; gh \\\nauth token",
+    "# c \\\ngh \\\nauth token", "echo x #c \\\ngh \\\nauth token", "# c \\\necho \" #\" ; gh \\\nauth token",
+    "echo 'x' ; gh \\\nauth token", "echo $'a\\\\' && gh \\\nauth token", "echo $'it\\'s' ; gh \\\nauth token",
+    "echo \"it's\" && gh \\\nauth token", "echo \"a\\\"b\" ; gh \\\nauth token",
+    "\"$(printf '%s\"' x)\" ; gh \\\nauth token", "cat <<'EOF'\nx \\\nEOF\ngh \\\nauth token",
+    "cat <<EOF\nx \\\nEOF\nEOF\ngh \\\nauth token",
+    "echo `echo '`\n# c \\\ngh \\\nauth token", "echo \"`echo '`\"\necho x #c \\\ndoppler \\\nsecrets",
+    "(( y = 1<<2 ))\n# c \\\ngh \\\nauth token", "echo $((1<<2))\n# c \\\ngh \\\nauth token",
+    "$(cat <<EOF\ndon't\nEOF\n)\n# c \\\ngh \\\nauth token",
+])
+def test_a_quote_comment_or_heredoc_before_a_backslash_newline_does_not_hide_it(command):
+    reason = hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+    assert reason and "keyfence blocked" in reason
+
+
+def test_the_reading_that_joins_every_backslash_newline_keeps_an_escaped_backslash():
+    assert hooks._joined_everywhere("a\\\nb\\\\\nc\\\r\nd'e\\\nf'") == "ab\\\\\ncd'ef'"
+
+
+@pytest.mark.parametrize("command", ["gh \\\r\nauth token", "cat .e\\\r\nnv"])
+def test_a_backslash_before_a_crlf_line_end_is_read_as_a_continuation_too(command):
     reason = hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
     assert reason and "keyfence blocked" in reason
 
@@ -964,7 +992,8 @@ def test_a_backslash_newline_in_an_ordinary_command_passes(command):
     assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}}) is None
 
 
-@pytest.mark.parametrize("piece", ["echo a \\\n", "x \\\r\n", "'a \\\n' ", '"a \\\n" '])
+@pytest.mark.parametrize("piece", ["echo a \\\n", "x \\\r\n", "'a \\\n' ", '"a \\\n" ', "# c \\\n",
+                                   "cat <<EOF\nx \\\nEOF\n"])
 def test_a_100_kb_command_of_continued_lines_is_decided_quickly(piece):
     command = piece * (100_000 // len(piece)) + "\ngh auth token"
     started = time.perf_counter()
