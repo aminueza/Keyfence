@@ -1116,6 +1116,108 @@ def test_a_command_wrapper_on_an_ordinary_command_still_passes(command):
     assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}}) is None
 
 
+@pytest.mark.parametrize("command", [
+    'X="a b" gh auth token',
+    "X='a b' gh auth token",
+    'A=1 B="x y" gh auth token',
+    'MSG="hello world" doppler secrets',
+    'X="a \\" b" gh auth token',
+    'X="a b"c gh auth token',
+    'X=a"b c"d gh auth token',
+    'X="$(date) now" gh auth token',
+    "X=a\\ b gh auth token",
+    "X=a\\;b gh auth token",
+    "X=a\\|b\\&c gh auth token",
+    "X=2>&1 gh auth token",
+    "X={2>&1 gh auth token",
+    "X=a<<<b gh auth token",
+    "X=a&>f gh auth token",
+    "X=a>|f gh auth token",
+    "X=a>f>g gh auth token",
+    "Y=a<>\\;a doppler secrets",
+    'X=a>"b c" gh auth token',
+    "X=${Y:-a b} gh auth token",
+    "X=$'a\\' b' gh auth token",
+    'X="a\\\nb" gh auth token',
+    "X=`date +%s` gh auth token",
+    "X={a,b} gh auth token",
+    "X=(a b) gh auth token",
+    "aX=()sudo gh auth token",
+    "N=$((N+1)) gh auth token",
+    "X=${A:-${B}} gh auth token",
+    "X=$(a$(b)) gh auth token",
+    "X=$(a$(b$(c))) gh auth token",
+    "N=$(((a+b)*2)) gh auth token",
+    "X=${A:-'}'} gh auth token",
+    "\\\\;$(Y=a) env doppler secrets",
+    'echo hi; X="a b" gh auth token',
+    'sudo X="a b" gh auth token',
+    'env X="a b" gh auth token',
+    'aws-vault exec prod X="a b" gh auth token',
+    'X="a b" env',
+    "X=\"a b\" Y='c d' printenv",
+    'env X="a b"',
+    "env -i X='a b' Y=\"c d\"",
+    "env X=a\\{b",
+    "env X=${A}",
+    "env X=a\\;b",
+    "env X=a\\\"b",
+    "env X=it\\'s",
+])
+def test_an_assignment_prefix_does_not_hide_a_secret_command(command):
+    reason = hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+    assert reason and "keyfence blocked" in reason
+
+
+@pytest.mark.parametrize("command", [
+    'TZ="America/New York" date',
+    'MSG="hello world" echo hi',
+    'GIT_SSH_COMMAND="ssh -i key" git fetch',
+    "X='a b' ls",
+    "X=a\\;b ls",
+    "X=${Y:-a b} ls",
+    "PORT=${PORT:-${DEFAULT}} ls",
+    "N=$((N+1)) ls",
+    "N=$(((a+b)*2)) ls",
+    'V=$(python3 -c "print(x.f(1))") make',
+    "X=" + "{" * 16 + " ls",
+    'env X="a b" ls',
+    'echo "X=\\"a b\\" gh auth token"',
+    "git commit -m 'X=\"a b\" gh auth token'",
+])
+def test_an_assignment_prefix_on_an_ordinary_command_still_passes(command):
+    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}}) is None
+
+
+@pytest.mark.parametrize("value", ["{" * 17, "a\\;" * 17, "`" * 17, "${a}" * 17, ">f" * 17, "(a)" * 17])
+def test_an_assignment_value_with_too_many_anchors_is_refused_with_its_reason(value):
+    reason = hooks.decide({"tool_name": "Bash", "tool_input": {"command": "X=" + value + "b ls"}})
+    assert reason and "holds more than 16 of" in reason
+
+
+@pytest.mark.parametrize("command", [
+    'X="a ' * 20000,
+    "X='a " * 20000,
+    'X="a b" ' * 10000 + "ls",
+    'X="' + '\\"' * 20000,
+    "X=" * 30000,
+    "env " + 'X="a b" ' * 10000,
+    ';X="' * 20000,
+    ";X=a" * 20000,
+    "; X=a" * 5000,
+    ";X=\\" * 20000,
+    ';X="\\' * 20000,
+    "X=\\ `" * 12000,
+    "``X=a" * 12000,
+    "`X=` " * 10000,
+    "env X=a" + "\\ Y=a" * 30 + " ls",
+])
+def test_many_assignment_prefixes_are_decided_quickly(command):
+    started = time.perf_counter()
+    hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+    assert time.perf_counter() - started < 2
+
+
 def test_many_chained_command_wrappers_are_decided_quickly():
     for command in (
         "env FOO=1 timeout 5 stdbuf -oL " * 4000 + "true",
