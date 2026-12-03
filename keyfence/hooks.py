@@ -755,6 +755,19 @@ _SEARCH_DEPTH = 3
 _WRAPPER_WORDS = frozenset(("sudo", "doas", "env", "command", "builtin", "eval", "exec", "time",
                             "nice", "nohup", "xargs", "timeout", "stdbuf", "aws-vault", "sh",
                             "bash", "zsh", "dash", "ksh"))
+_TEXT_COMMANDS = frozenset(("echo", "printf", "sed", "awk", "gawk", "mawk", "nawk"))
+_REPARSING_WORDS = frozenset(("eval", "sh", "bash", "zsh", "dash", "ksh", "source", "."))
+_RUNS_TEXT = re.compile(
+    r"(?<![^\s;&|()`'\"<>=])(?:eval|sh|bash|zsh|dash|ksh|fish|csh|tcsh|source)(?![^\s;&|()`'\"<>])"
+    r"|(?:^|[;&|(`\n{])\s*\.(?=\s)")
+_LITERAL_QUOTED = re.compile(r"(?:'[^']*'|\"[^\"\\$`]*\")+")
+_SED_ADDRESS = r"(?:\d++|\$|/(?:\\.|[^/\\\n])*+/I?)"
+_PLAIN_SED = re.compile(
+    r"(?:\s*+(?:" + _SED_ADDRESS + r"(?:\s*+,\s*+" + _SED_ADDRESS + r")?+)?+\s*+!?\s*+"
+    r"(?:[dpP=]|s(?P<d>[^\s\\])(?:\\.|(?!(?P=d))[^\\\n])*+(?P=d)(?:\\.|(?!(?P=d))[^\\\n])*+(?P=d)[gpiImM0-9]*+)"
+    r"\s*+(?:[;\n]|\Z))++")
+_AWK_RUNS = re.compile(r"system|\||@load")
+_AWK_STRING = re.compile(r"\"((?:\\.|[^\"\\])*)\"")
 
 
 def _option_table(pattern: str, file: str, value: str) -> dict[str, str]:
@@ -851,8 +864,38 @@ class _SearchArgs:
         return None if kind == "pattern" else value
 
 
+class _TextArgs:
+    def __init__(self, command: str, may_hold: bool):
+        self.command = "awk" if command.endswith("awk") else command
+        self.may_hold = may_hold
+        self.held: list[str] = []
+
+    def holds(self, raw: str, text: str) -> bool:
+        if self.command == "printf" and text.startswith("-v"):
+            self.may_hold = False
+        if not self.may_hold or not _LITERAL_QUOTED.fullmatch(raw):
+            return False
+        if self.command == "sed":
+            return bool(_PLAIN_SED.fullmatch(text))
+        if self.command == "awk":
+            return not _AWK_RUNS.search(text)
+        return True
+
+
+def _check_word(text: str, bare_names: bool, found: list[str], budget: _Budget) -> None:
+    for part in _WORD_PARTS.split(text):
+        if not word_is_candidate(part, bare_names):
+            continue
+        word = part
+        for opener, closer, mark_open, mark_close in (("[:", ":]", "\x01", "\x02"),
+                                                     ("[=", "=]", "\x03", "\x04")):
+            word = word.replace(mark_open, opener).replace(mark_close, closer)
+        if _glob_names_sensitive(word, budget):
+            found.append(word)
+
+
 def _scan_heredoc_bodies(masked: str, position: int, heredocs: list[tuple[str, bool]], bare_names: bool,
-                         found: list[str], budget: _Budget) -> int:
+                         found: list[str], budget: _Budget, held: list[str]) -> int:
     pending = heredocs[:]
     heredocs.clear()
     for delimiter, tabs in pending:
@@ -865,11 +908,11 @@ def _scan_heredoc_bodies(masked: str, position: int, heredocs: list[tuple[str, b
             if (line.lstrip("\t") if tabs else line) == delimiter:
                 break
         body = masked[start:position]
-        _scan_for_globs(body, bare_names, found, budget, _SEARCH_DEPTH)
+        _scan_for_globs(body, bare_names, found, budget, _SEARCH_DEPTH, held)
         if any(quote in body for quote in "'\"\\"):
             for quote in "'\"\\":
                 body = body.replace(quote, " ")
-            _scan_for_globs(body, bare_names, found, budget, _SEARCH_DEPTH)
+            _scan_for_globs(body, bare_names, found, budget, _SEARCH_DEPTH, held)
     return min(position, len(masked))
 
 
@@ -879,15 +922,25 @@ def globs_naming_sensitive(command: str, bare_names: bool = False) -> list[str]:
                                                  ("[=", "=]", "\x03", "\x04")):
         masked = masked.replace(opener, mark_open).replace(closer, mark_close)
     found: list[str] = []
-    _scan_for_globs(masked, bare_names, found, _Budget(), 0)
+    held: list[str] = []
+    budget = _Budget()
+    _scan_for_globs(masked, bare_names, found, budget, 0, held)
+    if held and _RUNS_TEXT.search(masked):
+        for text in held:
+            _check_word(text, bare_names, found, budget)
     return found
 
 
-def _scan_for_globs(masked: str, bare_names: bool, found: list[str], budget: _Budget, depth: int) -> None:
+def _scan_for_globs(masked: str, bare_names: bool, found: list[str], budget: _Budget, depth: int,
+                    held: list[str]) -> None:
     at_start = True
     git_next = False
     redirect = ""
     search: _SearchArgs | None = None
+    text_args: _TextArgs | None = None
+    reparsed = False
+    parens = 0
+    in_backticks = False
     heredocs: list[tuple[str, bool]] = []
     position = 0
     while position < len(masked):
@@ -895,9 +948,22 @@ def _scan_for_globs(masked: str, bare_names: bool, found: list[str], budget: _Bu
         position = token.end()
         kind = token.lastgroup
         if kind == "cut":
-            at_start, git_next, redirect, search = True, False, "", None
-            if token.group() == "\n" and heredocs:
-                position = _scan_heredoc_bodies(masked, position, heredocs, bare_names, found, budget)
+            cut = token.group()
+            if text_args:
+                if cut == "|" or (cut == "(" and ">" in redirect):
+                    for text in text_args.held:
+                        _check_word(text, bare_names, found, budget)
+                else:
+                    held.extend(text_args.held)
+            if cut == "(":
+                parens += 1
+            elif cut == ")" and parens:
+                parens -= 1
+            elif cut == "`":
+                in_backticks = not in_backticks
+            at_start, git_next, redirect, search, text_args, reparsed = True, False, "", None, None, False
+            if cut == "\n" and heredocs:
+                position = _scan_heredoc_bodies(masked, position, heredocs, bare_names, found, budget, held)
             continue
         if kind == "redirect":
             redirect = token.group().lstrip("0123456789")
@@ -907,7 +973,7 @@ def _scan_for_globs(masked: str, bare_names: bool, found: list[str], budget: _Bu
         raw = token.group()
         text = _unquote(raw)
         if depth < _SEARCH_DEPTH and '"' in raw and ("$(" in raw or "`" in raw):
-            _scan_for_globs(raw.replace('"', " "), bare_names, found, budget, depth + 1)
+            _scan_for_globs(raw.replace('"', " "), bare_names, found, budget, depth + 1, held)
         if redirect:
             if redirect == "<<" and depth < _SEARCH_DEPTH:
                 delimiter = text
@@ -915,6 +981,13 @@ def _scan_for_globs(masked: str, bare_names: bool, found: list[str], budget: _Bu
             redirect = ""
         elif bare_names:
             pass
+        elif text_args:
+            if text_args.holds(raw, text):
+                text_args.held.append(text)
+                continue
+            if text_args.command == "awk" and depth < _SEARCH_DEPTH and _AWK_RUNS.search(text):
+                for literal in _AWK_STRING.findall(text):
+                    _scan_for_globs(literal, bare_names, found, budget, depth + 1, held)
         elif search:
             checked = search.word_to_check(raw, text)
             if checked is None:
@@ -933,18 +1006,17 @@ def _scan_for_globs(masked: str, bare_names: bool, found: list[str], budget: _Bu
             if text == "$" or _ASSIGNMENT.match(text):
                 continue
             at_start = low in _WRAPPER_WORDS
+            reparsed = reparsed or low in _REPARSING_WORDS
             if low in _SEARCH_OPTIONS and low != "git":
                 search = _SearchArgs(low)
                 continue
-        for part in _WORD_PARTS.split(text):
-            if not word_is_candidate(part, bare_names):
+            if low in _TEXT_COMMANDS:
+                at_start = False
+                text_args = _TextArgs(low, not (reparsed or in_backticks or parens))
                 continue
-            word = part
-            for opener, closer, mark_open, mark_close in (("[:", ":]", "\x01", "\x02"),
-                                                         ("[=", "=]", "\x03", "\x04")):
-                word = word.replace(mark_open, opener).replace(mark_close, closer)
-            if _glob_names_sensitive(word, budget):
-                found.append(word)
+        _check_word(text, bare_names, found, budget)
+    if text_args:
+        held.extend(text_args.held)
 
 
 def word_is_candidate(word: str, bare_names: bool) -> bool:

@@ -291,7 +291,16 @@ shell reads it: quotes and backslashes inside it do not hide the glob
 with, so an escaped quote, a comment or a heredoc cannot hide a command.
 The pattern of `grep`, `rg`, `ag`, `ack` and `git grep` is not read as a
 path, but a glob that the command expands itself is (`--include`, `-g`,
-`--glob`, `-G` and the paths of `git grep`). A command with so many
+`--glob`, `-G` and the paths of `git grep`). A quoted word of `echo`,
+`printf`, `sed` and `awk` is text, because the shell does not expand a glob
+in quotes, so `sed -i "s/.e*//" f` and `echo '*.k*' >> .gitignore` are
+allowed. It is read as a glob again when a shell can still expand it: inside
+`$( )`, backticks, `( )` or a process substitution, after `eval`, when the
+output goes to a pipe or `>( )`, when the line also runs `sh`, `bash`,
+`eval`, `source` or `.`, in a `sed` script with commands other than `s`,
+`d`, `p` and `=` (the `e` command and flag run a shell), and in an `awk`
+program with `system`, `|` or `@load`, whose strings are then read as
+commands. A command with so many
 wildcards that checking them would take too long is refused. Commands that
 print secrets are refused as well:
 `env` and `printenv`, alone or followed only by options, and `env`
