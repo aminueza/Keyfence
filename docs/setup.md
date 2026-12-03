@@ -294,12 +294,13 @@ path, but a glob that the command expands itself is (`--include`, `-g`,
 `--glob`, `-G` and the paths of `git grep`). A quoted argument of `echo`
 and `printf`, and the quoted script of `sed` and `awk` (also `gawk`, `mawk`
 and `nawk`), is text, because the shell does not expand a glob in quotes, so
-`sed -i "s/.e*//" f` and `echo '*.k*' >> .gitignore` are allowed. A script
-attached to its option (`sed -e's/.e*//'`, `--expression=...`) is not. That
-holds only for a line that cannot hand the text back to a shell: every
+`sed -i "s/.e*//" f` and `echo '*.k*' >> .gitignore` are allowed, while
+`sed --expression='s/.e*//' f` is still read as a glob. That holds only for
+a line that cannot hand the text back to a shell: every
 command on it is one of those, or `cd`, `true`, `false` or `:`, or one of
 those after `sudo`, `nice`, `nohup` or `time`; it has no `$` outside single
-quotes and no backticks; each `sed` script uses only the `s`, `d`, `p`, `P`
+quotes and no backticks; `printf` gets no `-v` (bash runs a `$( )` in the
+subscript of the name); each `sed` script uses only the `s`, `d`, `p`, `P`
 and `=` commands (the `e` command and flag run a shell) and `sed` gets no
 `-f`; and each `awk` program has no `system`, `|` or `@`, and `awk` gets no
 `-f`, `-e`, `-E`, `-i`, `-l` or `-W`, nor their long forms. Otherwise the

@@ -385,6 +385,8 @@ def test_a_quoted_text_word_of_a_text_command_is_not_read_as_a_file_glob(command
     "echo 'cat .e*' > p && git -c core.hooksPath=. status",
     "printf -v x '.e*'; cat $x",
     "printf -v x '.e*'; sed -n p $x",
+    "echo 'cat .e*' > p; printf -v 'a[$(sh p)]' x",
+    "echo 'cat .e*' > p; printf '-va[$(sh p)]' x",
     "printf -v x '.e*'; echo \"$(sed -n p ${x})\"",
     "awk 'BEGIN{system(\"cat .e*\")}'",
     "awk 'BEGIN { print \"cat .e*\" | \"sh\" }'",

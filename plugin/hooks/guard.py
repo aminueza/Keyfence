@@ -877,6 +877,8 @@ class _TextArgs:
 
     def holds(self, raw: str, text: str) -> bool:
         literal = bool(_LITERAL_QUOTED.fullmatch(raw))
+        if self.command == "printf" and text.startswith("-v"):
+            self.held.unsafe = True
         if self.command in ("echo", "printf"):
             return literal
         if self.next_kind:
