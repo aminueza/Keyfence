@@ -871,7 +871,7 @@ class _TextArgs:
     def __init__(self, command: str, held: _Held):
         self.command = "awk" if command.endswith("awk") else command
         self.held = held
-        self.options_done = command in ("echo", "printf")
+        self.options_done = self.plain_args = command in ("echo", "printf")
         self.script_seen = False
         self.next_kind = ""
 
@@ -1039,7 +1039,7 @@ def _scan_for_globs(masked: str, bare_names: bool, found: list[str], budget: _Bu
             continue
         raw = token.group()
         text = _unquote(raw)
-        if "$" in _QUOTE_PIECE.sub(_single_quoted_out, raw):
+        if "$" in raw and "$" in _QUOTE_PIECE.sub(_single_quoted_out, raw):
             held.unsafe = True
         if depth < _SEARCH_DEPTH and '"' in raw and ("$(" in raw or "`" in raw):
             _scan_for_globs(raw.replace('"', " "), bare_names, found, budget, depth + 1, held)
@@ -1051,7 +1051,7 @@ def _scan_for_globs(masked: str, bare_names: bool, found: list[str], budget: _Bu
         elif bare_names:
             pass
         elif text_args:
-            if text_args.holds(raw, text):
+            if (raw[0] in "'\"-" or not text_args.plain_args) and text_args.holds(raw, text):
                 held.words.append(text)
                 continue
             if text_args.command == "awk" and depth < _SEARCH_DEPTH and _AWK_RUNS.search(text):
@@ -1084,7 +1084,15 @@ def _scan_for_globs(masked: str, bare_names: bool, found: list[str], budget: _Bu
                 at_start = False
                 text_args = _TextArgs(low, held)
                 continue
-        _check_word(text, bare_names, found, budget)
+        for part in _WORD_PARTS.split(text):
+            if not word_is_candidate(part, bare_names):
+                continue
+            word = part
+            for opener, closer, mark_open, mark_close in (("[:", ":]", "\x01", "\x02"),
+                                                         ("[=", "=]", "\x03", "\x04")):
+                word = word.replace(mark_open, opener).replace(mark_close, closer)
+            if _glob_names_sensitive(word, budget):
+                found.append(word)
 
 
 def word_is_candidate(word: str, bare_names: bool) -> bool:
