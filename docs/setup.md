@@ -303,7 +303,7 @@ quotes and no backticks; `printf` gets no `-v` (bash runs a `$( )` in the
 subscript of the name); each `sed` script uses only the `s`, `d`, `p`, `P`
 and `=` commands (the `e` command and flag run a shell) and `sed` gets no
 `-f`; and each `awk` program has no `system`, `|` or `@`, and `awk` gets no
-`-f`, `-e`, `-E`, `-i`, `-l` or `-W`, nor their long forms. Otherwise the
+`-f`, `-e`, `-E`, `-i`, `-l`, `-W` or `-D`, nor their long forms. Otherwise the
 text is read as a glob like any other word, and the strings inside an `awk`
 word with `system`, `|` or `@` are read as commands. A command with so many
 wildcards that checking them would take too long is refused. Commands that

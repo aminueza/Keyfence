@@ -943,14 +943,14 @@ class _TextArgs:
     def _awk_option(self, text: str) -> None:
         name, equals, _ = text.partition("=")
         if text.startswith("--"):
-            if any(option.startswith(name) for option in ("--file", "--source", "--include", "--exec", "--load")):
+            if any(option.startswith(name) for option in ("--file", "--source", "--include", "--exec", "--load", "--debug")):
                 self.held.unsafe = True
             elif any(option.startswith(name) for option in ("--assign", "--field-separator")) and not equals:
                 self.next_kind = "value"
             return
         letters = text[1:]
         for at, letter in enumerate(letters, 1):
-            if letter in "feEilW":
+            if letter in "feEilWD":
                 self.held.unsafe = True
                 return
             if letter in "vFdop":
