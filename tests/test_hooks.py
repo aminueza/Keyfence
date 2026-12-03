@@ -976,6 +976,8 @@ def test_a_backslash_newline_does_not_hide_what_bash_joins(command):
     "echo $(( $(echo \"1\") << 1 ))\n# c \\\ngh \\\nauth token", "(( $(echo \"1\") << 1 ))\n# c \\\ngh \\\nauth token",
     "echo $[ $(echo \"1\") << 1 ]\n# c \\\ngh \\\nauth token", "for ((i=0; i<<2; i++)); do :; done\n# c \\\ngh \\\nauth token",
     "echo $(( $(echo \"1\") << 1 ))\n# c \\\ngh \\\nauth token\n1",
+    "# c \\\nX=$(:)# gh \\\nauth token", "# c \\\nX=`:`# gh \\\nauth token",
+    "# c \\\nX=$((0))# gh \\\nauth token", "# c \\\n(true)# c \\\ngh \\\nauth token",
 ])
 def test_shell_syntax_before_a_backslash_newline_does_not_hide_it(command):
     reason = hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
@@ -1000,6 +1002,8 @@ def test_the_reading_that_joins_every_backslash_newline_keeps_an_escaped_backsla
     ("echo $((1<<2))\n# c \\\nx \\\ny", "echo $((1<<2))\n# c \\\nx y"),
     ("echo ${x:-a<<b}\n# c \\\nx \\\ny", "echo ${x:-a<<b}\n# c \\\nx y"),
     ("a=$(case x in a) echo \"'\";; esac)\n# c \\\nx \\\ny", "a=$(case x in a) echo \"'\";; esac)\n# c \\\nx y"),
+    ("X=$(:)# x \\\ny", "X=$(:)# x y"), ("X=`:`# x \\\ny", "X=`:`# x y"), ("X=$((0))# x \\\ny", "X=$((0))# x y"),
+    ("(true)# x \\\ny", "(true)# x \\\ny"),
 ])
 def test_the_bash_reading_joins_lines_where_bash_joins_them(command, joined):
     assert hooks._joined_lines(command, False) == joined

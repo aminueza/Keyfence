@@ -1201,7 +1201,7 @@ def _secret_command(command: str, lines: list[int], ends: list[int]):
 
 
 _CONTINUATION = re.compile(r"\\\r?\n")
-_COMMAND_START_CHARS = ("", " ", "\t", "\n", ";", "&", "|", "(", "`")
+_COMMAND_START_CHARS = ("", " ", "\t", "\n", ";", "&", "|", "(")
 _HEREDOC_START = re.compile(r"<<(?!<)(-?)[ \t]*((?:\\.|'[^'\n]*'|\"[^\"\n]*\"|[^ \t\n;&|()<>`'\"\\])+)")
 _CASE_WORD = re.compile(r"(case|esac)(?=[\s;&|)])")
 _PLAIN_TEXT = {
@@ -1219,6 +1219,7 @@ def _joined_lines(command: str, per_line: bool, heredocs_read: bool = True) -> s
     stack: list = [0]
     cases = [0]
     heredocs: list[tuple[str, bool, bool]] = []
+    word_goes_on = -1
     while index < length:
         context = stack[-1]
         plain = _PLAIN_TEXT[context if isinstance(context, str) else 0].match(command, index)
@@ -1248,6 +1249,7 @@ def _joined_lines(command: str, per_line: bool, heredocs_read: bool = True) -> s
             if char == "`":
                 stack.pop()
                 cases.pop()
+                word_goes_on = index + 1
             index += 1
             continue
         if context == '"':
@@ -1261,6 +1263,7 @@ def _joined_lines(command: str, per_line: bool, heredocs_read: bool = True) -> s
                 command.startswith("((", index) and context != '"' and before in _COMMAND_START_CHARS)) and (
                 (end := _arithmetic_end(command, index)) > 0):
             index = end
+            word_goes_on = end if char == "$" else -1
             continue
         if char == "$" and command.startswith("$", index + 1):
             index += 2
@@ -1292,7 +1295,7 @@ def _joined_lines(command: str, per_line: bool, heredocs_read: bool = True) -> s
             index += 1
         elif context == "{":
             index += 1
-        elif char == "#" and before in _COMMAND_START_CHARS + (")",):
+        elif char == "#" and (before in _COMMAND_START_CHARS or (before == ")" and index != word_goes_on)):
             newline = command.find("\n", index)
             index = length if newline < 0 else newline
         elif (word := _CASE_WORD.match(command, index)) and before in _COMMAND_START_CHARS:
@@ -1304,6 +1307,7 @@ def _joined_lines(command: str, per_line: bool, heredocs_read: bool = True) -> s
             elif context == 1:
                 stack.pop()
                 cases.pop()
+                word_goes_on = index + 1
             else:
                 stack[-1] -= 1
             index += 1
