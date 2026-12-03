@@ -967,14 +967,62 @@ def test_a_backslash_newline_does_not_hide_what_bash_joins(command):
     "echo `echo '`\n# c \\\ngh \\\nauth token", "echo \"`echo '`\"\necho x #c \\\ndoppler \\\nsecrets",
     "(( y = 1<<2 ))\n# c \\\ngh \\\nauth token", "echo $((1<<2))\n# c \\\ngh \\\nauth token",
     "$(cat <<EOF\ndon't\nEOF\n)\n# c \\\ngh \\\nauth token",
+    "\"$(case x in a) echo \"it's\";; esac)\"\n# c \\\ngh \\\nauth token",
+    "\"$(case x in a) echo \"it's\";; esac)\"\ngh \\\nauth token",
+    "((echo \"(\" ) )\n# c \\\ngh \\\nauth token", "echo $((echo \"(\" ) )\n# c \\\ngh \\\nauth token",
+    "echo $[1<<2]\n# c \\\ngh \\\nauth token", "echo ${x:-a<<b}\n# c \\\ngh \\\nauth token",
+    "cat <<'EOF'\r\nx\r\nEOF\r\n# c \\\ngh \\\nauth token", "cat <<EOF\nx \\\r\nEOF\n# c \\\ngh \\\nauth token",
+    "echo $$'a\\'\n# c \\\ngh \\\nauth token\n# '",
+    "echo $(( $(echo \"1\") << 1 ))\n# c \\\ngh \\\nauth token", "(( $(echo \"1\") << 1 ))\n# c \\\ngh \\\nauth token",
+    "echo $[ $(echo \"1\") << 1 ]\n# c \\\ngh \\\nauth token", "for ((i=0; i<<2; i++)); do :; done\n# c \\\ngh \\\nauth token",
+    "echo $(( $(echo \"1\") << 1 ))\n# c \\\ngh \\\nauth token\n1",
 ])
-def test_a_quote_comment_or_heredoc_before_a_backslash_newline_does_not_hide_it(command):
+def test_shell_syntax_before_a_backslash_newline_does_not_hide_it(command):
     reason = hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
     assert reason and "keyfence blocked" in reason
 
 
 def test_the_reading_that_joins_every_backslash_newline_keeps_an_escaped_backslash():
     assert hooks._joined_everywhere("a\\\nb\\\\\nc\\\r\nd'e\\\nf'") == "ab\\\\\ncd'ef'"
+
+
+@pytest.mark.parametrize("command, joined", [
+    ("gh \\\nauth token", "gh auth token"),
+    ("# c \\\ngh \\\nauth token", "# c \\\ngh auth token"),
+    ("echo x #c \\\ngh \\\nauth token", "echo x #c \\\ngh auth token"),
+    ("echo 'a \\\nb' \\\nx", "echo 'a \\\nb' x"),
+    ("echo \"a \\\nb\"", "echo \"a b\""),
+    ("echo $'a\\' \\\nb' \\\nx", "echo $'a\\' \\\nb' x"),
+    ("echo $$'a \\\nb", "echo $$'a \\\nb"),
+    ("echo `echo '` \\\nx", "echo `echo '` x"),
+    ("cat <<'EOF'\nx \\\nEOF\ny \\\nz", "cat <<'EOF'\nx \\\nEOF\ny z"),
+    ("cat <<EOF\nx \\\nEOF\nEOF\ny \\\nz", "cat <<EOF\nx EOF\nEOF\ny z"),
+    ("echo $((1<<2))\n# c \\\nx \\\ny", "echo $((1<<2))\n# c \\\nx y"),
+    ("echo ${x:-a<<b}\n# c \\\nx \\\ny", "echo ${x:-a<<b}\n# c \\\nx y"),
+    ("a=$(case x in a) echo \"'\";; esac)\n# c \\\nx \\\ny", "a=$(case x in a) echo \"'\";; esac)\n# c \\\nx y"),
+])
+def test_the_bash_reading_joins_lines_where_bash_joins_them(command, joined):
+    assert hooks._joined_lines(command, False) == joined
+
+
+def test_the_per_line_reading_starts_each_line_afresh():
+    command = "echo '\nb' \\\nx \\\ny"
+    assert hooks._joined_lines(command, False) == "echo '\nb' x y"
+    assert hooks._joined_lines(command, True) == "echo '\nb' \\\nx y"
+
+
+def test_the_readings_of_a_command_with_a_backslash_newline():
+    command = "echo '\nb' \\\nx\ncat <<EOF\n# c \\\nEOF\ny \\\r\nz 'q \\\nr'"
+    assert hooks._as_written_and_joined(command) == (
+        command,
+        "echo '\nb' x\ncat <<EOF\n# c EOF\ny \\\r\nz 'q r'\n",
+        "echo '\nb' \\\nx\ncat <<EOF\n# c EOF\ny \\\r\nz 'q r'\n",
+        "echo '\nb' x\ncat <<EOF\n# c EOF\ny z 'q r'\n",
+        "echo '\nb' \\\nx\ncat <<EOF\n# c EOF\ny z 'q r'\n",
+        "echo '\nb' \\\nx\ncat <<EOF\n# c \\\nEOF\ny z 'q \\\nr'",
+        "echo '\nb' x\ncat <<EOF\n# c EOF\ny z 'q r'",
+    )
+    assert hooks._as_written_and_joined("gh auth token") == ("gh auth token",)
 
 
 @pytest.mark.parametrize("command", ["gh \\\r\nauth token", "cat .e\\\r\nnv"])
