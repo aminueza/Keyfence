@@ -245,6 +245,7 @@ def test_a_glob_that_cannot_reach_a_secret_file_is_allowed(command):
 @pytest.mark.parametrize("command", [
     "sed -e'e cat .e*' f",
     "sed -e's/.e*//' f",
+    "awk -f.e* x",
 ])
 def test_a_glob_attached_to_a_short_option_is_refused(command):
     assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
@@ -255,6 +256,7 @@ def test_a_glob_attached_to_a_short_option_is_refused(command):
     "rm -rf build/*",
     "grep -rn 'x' .",
     "tar -czf out.tgz src",
+    "ls " + "-a" * 3000,
 ])
 def test_a_short_option_without_an_attached_glob_stays_allowed(command):
     assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}}) is None
