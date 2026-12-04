@@ -50,13 +50,22 @@ _BRACKET_EXPANSION_LIMIT = 10000
 _BRACKET_EXPANSION_CHAR_BUDGET = 1_000_000
 _BRACKET_TOTAL_LIMIT = 50000
 _LONG_OPTION = r"--[\w-]+(?:=\S*)?"
+_VALUE_ANCHOR_LIMIT = 16
+_PLAIN_RUN = r"(?:[^\s\"'\\;&|()<>`{$]+)?"
+_VALUE_PIECE = (r"\"(?:[^\"\\]|\\[\s\S])*\"|'[^']*'|\$\((?:[^()]|\([^()]*\))*\)|\$'(?:[^'\\]|\\[\s\S])*'"
+                r"|\\[^;&|()<>`{]|\$(?![{'(])")
+_VALUE = rf"{_PLAIN_RUN}(?:(?=[\"'$\\])(?:{_VALUE_PIECE}){_PLAIN_RUN})*"
+_VALUE_ANCHOR = r"\$\{(?:[^{}]|\{[^{}]*\})*\}|\([^()]*\)|[`{$]|\\[;&|()<>`{]"
+_VALUE_ANCHOR_OR_REDIRECT = _VALUE_ANCHOR + r"|(?:&>>?|>\||[<>]{1,3})&?"
+_ANCHORED_VALUE = rf"{_VALUE}(?:(?:{_VALUE_ANCHOR_OR_REDIRECT}){_VALUE}){{0,{_VALUE_ANCHOR_LIMIT}}}"
+_ASSIGNMENT_VALUE = rf"(?=(?P<kf_value>{_ANCHORED_VALUE}(?:[\"'()]\S*)?))(?P=kf_value)"
 _AWS_VAULT_WORDS = 16
 _PREFIX_WORD = (r"(?:sudo|xargs|nohup|time|nice|exec|env|timeout|doas|stdbuf|command|builtin|eval"
                 r"|(?:ba|da|k|z)?sh|aws-vault|[A-Za-z_]\w*=\S*)")
 _WRAPPER_PATH = r"(?:(?:/[\w.-]+)*/)?"
 _PREFIXES = (
     rf"(?:(?:sudo|xargs|nohup|time|nice|exec)(?:\s+-\S+(?:\s+[^-\s]\S*)?)*\s+|(?:command(?:\s+-p)?|builtin|eval)\s+|"
-    rf"(?:ba|da|k|z)?sh\s+(?:-\S+\s+)*-\w*c\s+[\"']?|[A-Za-z_]\w*=\S*\s+"
+    rf"(?:ba|da|k|z)?sh\s+(?:-\S+\s+)*-\w*c\s+[\"']?|[A-Za-z_]\w*={_ASSIGNMENT_VALUE}\s+"
     rf"|env(?=(?P<kf_env>(?:\s+-[uC]\s+\S+|\s+--(?:unset|chdir)(?:[=\s]\S+)?|\s+--(?!split-string\b)[\w-]+(?:=\S*)?"
     rf"|\s+-(?!S\b)\w+)*))(?P=kf_env)(?:\s+--)?(?:\s+|\s+(?:-S\s*|--split-string[=\s])[\"'])"
     rf"|timeout(?=(?P<kf_timeout>(?:\s+\d+(?:\.\d+)?[smhd]?|\s+-s\s+\S+|\s+--(?:signal|kill-after)(?:[=\s]\S+)?"
@@ -124,6 +133,7 @@ _UNCHECKED_COMMANDS = re.compile(
     rf"(?:aws|op|vault|doppler|kubectl|gcloud|az|gh|heroku|infisical|bw|kubectl{_O}\s+get"
     rf"|gcloud{_O}\s+(?:alpha|beta))(?=(?:{_OPTION}){{{_OPTION_LIMIT + 1}}})|"
     rf"op{_LONG_LINE}(?={_O}\s+item\s+get\b)|kubectl{_LONG_LINE}(?={_KUBECTL_GET_SECRET})"
+    rf"|[A-Za-z_]\w*=(?=(?P<kf_long>{_ANCHORED_VALUE}))(?P=kf_long)(?:{_VALUE_ANCHOR_OR_REDIRECT})"
     r")", re.IGNORECASE | re.MULTILINE)
 HOOK_COMMAND = "keyfence hook claude-code"
 HOOK_ARGS = ["hook", "claude-code"]
@@ -1009,9 +1019,11 @@ def _refusal_for_too_many_bracket_classes(command: str) -> str | None:
 _DUMP_WORD_LIMIT = 32
 _ARG_CHAR = r"[^\s;&|()<>`]"
 _ENV_VALUE_OPTION = r"(?:-u|--unset|-C|--chdir)(?!" + _ARG_CHAR + r")"
+_ENV_RUN = r"[^\s;&|()<>`\"'\\]*(?:\\(?:[^\s;&|()<>`]|(?![^\s;&|()<>`]))[^\s;&|()<>`\"'\\]*)*"
 _ENV_WORD = (
     r"\s+(?:" + _ENV_VALUE_OPTION + r"(?:\s+" + _ARG_CHAR + r"+|(?!\s+" + _ARG_CHAR + r"))"
-    r"|(?!" + _ENV_VALUE_OPTION + r")-" + _ARG_CHAR + r"*|[A-Za-z_]\w*=" + _ARG_CHAR + r"*)")
+    r"|(?!" + _ENV_VALUE_OPTION + r")-" + _ARG_CHAR + r"*"
+    r"|[A-Za-z_]\w*=" + _ENV_RUN + r"(?:(?:\"(?:[^\"\\]|\\[\s\S])*\"|'[^']*')" + _ENV_RUN + r")*)")
 _PRINTENV_WORD = r"\s+-" + _ARG_CHAR + r"*"
 
 
@@ -1215,6 +1227,10 @@ def refusal_for_command(command: str) -> str | None:
     if m:
         return f"`{m.group('cmd')}` prints secret values"
     m = _UNCHECKED_COMMANDS.search(command)
+    if m and m.group("kf_long") is not None:
+        return (f"a `NAME=value` word in it holds more than {_VALUE_ANCHOR_LIMIT} of `{{`, `${{ }}`, `( )`, a "
+                "backtick, a redirect, a `$` keyfence cannot read or an escaped `;&|()<>`, so keyfence "
+                "cannot tell which command it is a prefix of")
     if m:
         return (f"this `{m.group('cmd')}` command has more options or characters than keyfence reads "
                 f"({_OPTION_LIMIT} options, {_SEGMENT_SCAN_LIMIT} characters), so it cannot tell whether "
