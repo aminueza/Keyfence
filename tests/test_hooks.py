@@ -1290,6 +1290,15 @@ def test_a_secret_command_at_the_end_of_a_long_line_of_prefixes_is_still_refused
     assert reason and "aws secretsmanager" in reason
 
 
+@pytest.mark.parametrize("word", ["copy", "option", "night", "develop", "bwrap", "top"])
+def test_a_long_line_of_prefixes_ending_in_a_word_that_holds_a_tool_word_is_decided_quickly(word):
+    for command in ("X={ " * 4000 + word, "X=do " * 4000 + word, "/do" * 8000 + word):
+        started = time.perf_counter()
+        decision = hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+        assert time.perf_counter() - started < 1, command[:12] + word
+        assert decision is None, command[:12] + word
+
+
 @pytest.mark.parametrize("rule", [
     (hooks._DUMP_COMMANDS, hooks._DUMP_HEAD_RE),
     (hooks._NAMED_DUMP, hooks._NAMED_HEAD_RE),
