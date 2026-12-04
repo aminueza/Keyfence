@@ -947,6 +947,8 @@ def _scan_for_globs(masked: str, bare_names: bool, found: list[str], budget: _Bu
                 search = _SearchArgs(low)
                 continue
         for part in _WORD_PARTS.split(text):
+            if depth < _SEARCH_DEPTH and len(part) > 2 and part.startswith("-") and not part.startswith("--"):
+                _scan_for_globs(part[2:], bare_names, found, budget, depth + 1)
             if not word_is_candidate(part, bare_names):
                 continue
             word = part
