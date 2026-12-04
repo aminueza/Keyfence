@@ -1332,6 +1332,50 @@ def test_a_long_line_of_command_starts_does_not_hold_the_hook_past_its_timeout(c
     assert time.perf_counter() - started < 2
 
 
+@pytest.mark.parametrize("command", [
+    "echo x" + "\n" * 4000 + "y",
+    "echo x" + "\n " * 4000 + "y",
+    "echo x" + "\t\n" * 4000 + "y",
+    "echo x;" + "\n" * 4000 + "y",
+    "sed '" + "\n" * 4000 + "s/a/b/' f",
+    "echo x" + "\r\n" * 4000 + "y",
+    "echo env" + "\n " * 4000 + "y",
+])
+def test_a_command_of_many_empty_lines_is_decided_quickly(command):
+    started = time.perf_counter()
+    reason = hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+    assert time.perf_counter() - started < 1
+    assert reason is None
+
+
+@pytest.mark.parametrize("command", [
+    "echo x |\ngh auth token",
+    "echo x |\r\ngh auth token",
+    "echo x &&\n  gh auth token",
+    "true ||\n\n\tgh auth token",
+    "(\n gh auth token)",
+    "{\n gh auth token; }",
+    "echo `\ngh auth token`",
+    "echo $(\n\n gh auth token)",
+    "if true; then\n  gh auth token\nfi",
+    "for x in 1; do\n\n gh auth token\ndone",
+    "if false; then :; else\n gh auth token; fi",
+    "echo x;\n \n sudo gh auth token",
+    "echo x &&\n \t \n doppler secrets",
+    "true &&\n printenv",
+    "echo x |\n env",
+    "true &&\n\n printenv GITHUB_TOKEN",
+    "true &&\n env -u HOME",
+    "true &&\n aws" + " --debug" * 33 + " secretsmanager get-secret-value --secret-id x",
+    "echo x" + "\n" * 4000 + "gh auth token",
+    "echo x" + "\n " * 4000 + "gh auth token",
+])
+def test_a_secret_command_after_a_line_break_is_still_refused(command):
+    started = time.perf_counter()
+    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+    assert time.perf_counter() - started < 1
+
+
 def test_a_secret_command_at_the_end_of_a_long_line_of_command_starts_is_still_refused():
     command = "(echo " * 32000 + "; gh auth token"
     started = time.perf_counter()
