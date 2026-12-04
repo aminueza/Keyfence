@@ -1238,6 +1238,212 @@ def refusal_for_command(command: str) -> str | None:
     return None
 
 
+_CONTINUATION = re.compile(r"\\\r?\n")
+_COMMAND_START_CHARS = ("", " ", "\t", "\n", ";", "&", "|", "(")
+_HEREDOC_START = re.compile(r"<<(?!<)(-?)[ \t]*((?:\\.|'[^'\n]*'|\"[^\"\n]*\"|[^ \t\n;&|()<>`'\"\\])+)")
+_CASE_WORD = re.compile(r"(case|esac)(?=[\s;&|)])")
+_PLAIN_TEXT = {
+    "`": re.compile(r"[^`\\\n]+"),
+    '"': re.compile(r"[^\"\\\n$`]+"),
+    "{": re.compile(r"[^}\\\n'\"$`]+"),
+    0: re.compile(r"(?:(?!(?:case|esac)[\s;&|)])[^\\\n`\"'$#()<])+"),
+}
+
+
+def _joined_lines(command: str, per_line: bool, heredocs_read: bool = True) -> str:
+    pieces = []
+    start = index = 0
+    length = len(command)
+    stack: list = [0]
+    cases = [0]
+    heredocs: list[tuple[str, bool, bool]] = []
+    word_goes_on = -1
+    while index < length:
+        context = stack[-1]
+        plain = _PLAIN_TEXT[context if isinstance(context, str) else 0].match(command, index)
+        if plain:
+            index = plain.end()
+            continue
+        char = command[index]
+        before = command[index - 1:index]
+        if char == "\\":
+            if command.startswith("\n", index + 1):
+                pieces.append(command[start:index])
+                start = index + 2
+            index += 2
+            continue
+        if char == "\n" and heredocs:
+            pieces.append(command[start:index + 1])
+            index = start = _joined_heredoc_bodies(command, index + 1, heredocs, pieces)
+            heredocs.clear()
+            if per_line:
+                stack, cases = [0], [0]
+            continue
+        if char == "\n" and per_line:
+            stack, cases = [0], [0]
+            index += 1
+            continue
+        if context == "`":
+            if char == "`":
+                stack.pop()
+                cases.pop()
+                word_goes_on = index + 1
+            index += 1
+            continue
+        if context == '"':
+            if char == '"' or (char == "$" and command.startswith("{", index + 1)) or (
+                    command.startswith("$(", index)) or char == "`":
+                pass
+            else:
+                index += 1
+                continue
+        if (command.startswith(("$((", "$["), index) or (
+                command.startswith("((", index) and context != '"' and before in _COMMAND_START_CHARS)) and (
+                (end := _arithmetic_end(command, index)) > 0):
+            index = end
+            word_goes_on = end if char == "$" else -1
+            continue
+        if char == "$" and command.startswith("$", index + 1):
+            index += 2
+        elif char == "$" and command.startswith("{", index + 1):
+            stack.append("{")
+            cases.append(0)
+            index += 2
+        elif command.startswith("$(", index):
+            stack.append(1)
+            cases.append(0)
+            index += 2
+        elif char == "`":
+            stack.append("`")
+            cases.append(0)
+            index += 1
+        elif context == '"':
+            stack.pop()
+            cases.pop()
+            index += 1
+        elif char == "'" or command.startswith("$'", index):
+            index = _quote_end(command, index + 1 + (char == "$"), char == "$", per_line)
+        elif char == '"':
+            stack.append('"')
+            cases.append(0)
+            index += 1
+        elif context == "{" and char == "}":
+            stack.pop()
+            cases.pop()
+            index += 1
+        elif context == "{":
+            index += 1
+        elif char == "#" and (before in _COMMAND_START_CHARS or (before == ")" and index != word_goes_on)):
+            newline = command.find("\n", index)
+            index = length if newline < 0 else newline
+        elif (word := _CASE_WORD.match(command, index)) and before in _COMMAND_START_CHARS:
+            cases[-1] += 1 if word.group(1) == "case" else -1 if cases[-1] else 0
+            index = word.end()
+        elif char in "()" and context != 0 and not cases[-1]:
+            if char == "(":
+                stack[-1] += 1
+            elif context == 1:
+                stack.pop()
+                cases.pop()
+                word_goes_on = index + 1
+            else:
+                stack[-1] -= 1
+            index += 1
+        elif heredocs_read and char == "<" and before != "<" and (heredoc := _HEREDOC_START.match(command, index)):
+            word = heredoc.group(2)
+            heredocs.append((_unquote(word), heredoc.group(1) == "-", word != _unquote(word)))
+            index = heredoc.end()
+        else:
+            index += 1
+    pieces.append(command[start:])
+    return "".join(pieces)
+
+
+def _arithmetic_end(command: str, index: int) -> int:
+    close = "]" if command.startswith("$[", index) else ")"
+    index += 2 if close == "]" or command[index] == "(" else 3
+    opener = "[" if close == "]" else "("
+    depth = 0
+    length = len(command)
+    while index < length:
+        char = command[index]
+        if char == "\\":
+            index += 2
+        elif char == "'":
+            index = _quote_end(command, index + 1, False, False)
+        elif char == '"':
+            index += 1
+            while index < length and command[index] != '"':
+                index += 2 if command[index] == "\\" else 1
+            index += 1
+        elif char == opener:
+            depth += 1
+            index += 1
+        elif char == close and depth:
+            depth -= 1
+            index += 1
+        elif char == close:
+            if close == "]":
+                return index + 1
+            return index + 2 if command.startswith(")", index + 1) else -1
+        else:
+            index += 1
+    return -1
+
+
+def _quote_end(command: str, index: int, escapes: bool, per_line: bool) -> int:
+    length = len(command)
+    while index < length:
+        char = command[index]
+        if char == "'":
+            return index + 1
+        if char == "\n" and per_line:
+            return index
+        index += 2 if escapes and char == "\\" else 1
+    return length
+
+
+def _joined_heredoc_bodies(command: str, index: int, heredocs: list[tuple[str, bool, bool]],
+                           pieces: list[str]) -> int:
+    length = len(command)
+    for delimiter, tabs, quoted in heredocs:
+        while index < length:
+            line = ""
+            while index < length:
+                end = command.find("\n", index)
+                end = length if end < 0 else end
+                physical = command[index:end]
+                index = end + 1
+                if quoted or (len(physical) - len(physical.rstrip("\\"))) % 2 == 0 or index > length:
+                    line += physical
+                    break
+                line += physical[:-1]
+            pieces.append(line + "\n")
+            if (line.lstrip("\t") if tabs else line) == delimiter:
+                break
+    return min(index, length)
+
+
+def _joined_everywhere(command: str) -> str:
+    return re.sub(r"\\(?:\r?\n|(.))", lambda m: m.group(0) if m.group(1) is not None else "", command, flags=re.S)
+
+
+def _as_written_and_joined(command: str) -> tuple[str, ...]:
+    if not _CONTINUATION.search(command):
+        return (command,)
+    readings = [command]
+    texts = [command, command.replace("\r\n", "\n")] if "\r\n" in command else [command]
+    for text in texts:
+        for per_line, heredocs_read in ((False, True), (True, True), (True, False)):
+            joined = _joined_lines(text, per_line, heredocs_read)
+            if joined not in readings:
+                readings.append(joined)
+    joined = _joined_everywhere(command)
+    if joined not in readings:
+        readings.append(joined)
+    return tuple(readings)
+
+
 def decide(payload: dict) -> str | None:
     tool = str(payload.get("tool_name", "")).lower()
     tool_input = payload.get("tool_input") or {}
@@ -1261,23 +1467,25 @@ def decide(payload: dict) -> str | None:
                 return _GLOB_BUDGET_REFUSAL
         return None
     if tool in SHELL_TOOLS:
-        command = tool_input.get("command") or ""
-        oversized = _refusal_for_too_many_bracket_classes(command)
-        if oversized:
-            return oversized
-        for path in paths_in_command(command):
-            if is_sensitive(path):
-                return _reason(path)
-        try:
-            globs = globs_naming_sensitive(command)
-        except _GlobBudgetSpent:
-            return _GLOB_BUDGET_REFUSAL
-        if globs:
-            return _reason(globs[0])
-        why = refusal_for_command(command)
-        if why:
-            return (f"keyfence blocked this command: {why}. Secrets must not enter the model "
-                    "context. Ask the user to run it themselves if the output is needed.")
+        readings = _as_written_and_joined(tool_input.get("command") or "")
+        for text in readings:
+            oversized = _refusal_for_too_many_bracket_classes(text)
+            if oversized:
+                return oversized
+            for path in paths_in_command(text):
+                if is_sensitive(path):
+                    return _reason(path)
+            try:
+                globs = globs_naming_sensitive(text)
+            except _GlobBudgetSpent:
+                return _GLOB_BUDGET_REFUSAL
+            if globs:
+                return _reason(globs[0])
+        for text in readings:
+            why = refusal_for_command(text)
+            if why:
+                return (f"keyfence blocked this command: {why}. Secrets must not enter the model "
+                        "context. Ask the user to run it themselves if the output is needed.")
     return None
 
 
