@@ -119,7 +119,7 @@ _SECRET_BODY = (
 )
 _SECRET_HEAD = r"(?P<cmd>" + _SECRET_BODY + r")\b"
 _SECRET_COMMANDS = re.compile(_START + _SECRET_HEAD, re.IGNORECASE | re.MULTILINE)
-_SECRET_HEAD_RE = re.compile(_SECRET_HEAD, re.IGNORECASE | re.MULTILINE)
+_SECRET_TOOL = re.compile(r"aws|op|vault|doppler|kubectl|gcloud|az|gh|heroku|infisical|bw", re.IGNORECASE)
 _SECRET_IN_PREFIX = re.compile(r"(?P<cmd>(?<![\w-])(?:" + _SECRET_BODY + r"))\b", re.IGNORECASE)
 _READING = re.compile(_START + r"\Z", re.IGNORECASE | re.MULTILINE)
 _AWS_VAULT = re.compile(r"aws-vault", re.IGNORECASE)
@@ -1214,7 +1214,7 @@ def _secret_command(command: str, lines: list[int], ends: list[int], scan: _Chai
     readings = 0
     anchors = [m.start() for m in _ANCHOR.finditer(command)]
     position = 0
-    while match := scan.next_match(_SECRET_COMMANDS, _SECRET_HEAD_RE, position):
+    while match := scan.next_match(_SECRET_COMMANDS, _SECRET_TOOL, position):
         end_of_prefix = match.start("cmd")
         if prints(match):
             return match

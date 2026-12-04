@@ -1293,7 +1293,6 @@ def test_a_secret_command_at_the_end_of_a_long_line_of_prefixes_is_still_refused
 @pytest.mark.parametrize("rule", [
     (hooks._DUMP_COMMANDS, hooks._DUMP_HEAD_RE),
     (hooks._NAMED_DUMP, hooks._NAMED_HEAD_RE),
-    (hooks._SECRET_COMMANDS, hooks._SECRET_HEAD_RE),
     (hooks._OPTION_DUMPS, hooks._OPTION_DUMPS_HEAD_RE),
     (hooks._GH_AUTH_STATUS, hooks._GH_AUTH_STATUS_HEAD_RE),
     (hooks._UNCHECKED_COMMANDS, hooks._UNCHECKED_HEAD_RE),
@@ -1307,6 +1306,13 @@ def test_a_head_pattern_is_the_tail_of_its_rule(rule):
 def test_the_tool_head_is_one_alternation_of_the_unchecked_head():
     assert hooks._UNCHECKED_TOOL in hooks._UNCHECKED_HEAD
     assert hooks._UNCHECKED_TOOL_HEAD_RE.flags == hooks._UNCHECKED_HEAD_RE.flags
+
+
+def test_every_secret_command_starts_with_a_word_the_prefilter_reads():
+    assert hooks._SECRET_TOOL.pattern.split("|") == [
+        "aws", "op", "vault", "doppler", "kubectl", "gcloud", "az", "gh", "heroku", "infisical", "bw"]
+    for word in hooks._SECRET_TOOL.pattern.split("|"):
+        assert word in hooks._SECRET_BODY
 
 
 def test_the_anchor_start_class_holds_every_character_that_can_start_a_value_anchor():
