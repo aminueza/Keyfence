@@ -242,6 +242,24 @@ def test_a_glob_that_cannot_reach_a_secret_file_is_allowed(command):
     assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}}) is None
 
 
+@pytest.mark.parametrize("command", [
+    "sed -e'e cat .e*' f",
+    "sed -e's/.e*//' f",
+])
+def test_a_glob_attached_to_a_short_option_is_refused(command):
+    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+
+
+@pytest.mark.parametrize("command", [
+    "ls -la",
+    "rm -rf build/*",
+    "grep -rn 'x' .",
+    "tar -czf out.tgz src",
+])
+def test_a_short_option_without_an_attached_glob_stays_allowed(command):
+    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}}) is None
+
+
 def test_a_glob_that_reaches_an_ordinary_name_too_is_allowed():
     assert hooks.globs_naming_sensitive("cat .*") == []
     assert hooks.globs_naming_sensitive("cat *.*") == []

@@ -937,6 +937,11 @@ def _scan_for_globs(masked: str, bare_names: bool, found: list[str], budget: _Bu
                 search = _SearchArgs(low)
                 continue
         for part in _WORD_PARTS.split(text):
+            # A short option can carry its value in the same word (`-e'...'`, `-fprog`).
+            # The value is what the command reads, so it gets the same glob check as a
+            # separate word. A leading `--` is a long option and is split on `=` above.
+            if len(part) > 2 and part.startswith("-") and not part.startswith("--"):
+                _scan_for_globs(part[2:], bare_names, found, budget, depth)
             if not word_is_candidate(part, bare_names):
                 continue
             word = part
