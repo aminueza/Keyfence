@@ -990,6 +990,23 @@ def test_ordinary_commands_pass(command):
     assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}}) is None
 
 
+@pytest.mark.parametrize(("command", "refused"), [
+    ("declare -f; env", True),
+    ("declare -F | env", True),
+    ("typeset -f;printenv", True),
+    ("declare -f", False),
+    ("declare -F", False),
+    ("typeset -f my_func", False),
+    ("declare -f; echo done", False),
+])
+def test_a_separator_after_a_function_declaration_still_starts_the_next_command(command, refused):
+    reason = hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+    if refused:
+        assert reason and "prints environment variables" in reason
+    else:
+        assert reason is None
+
+
 @pytest.mark.parametrize("command", [
     "aws --profile prod secretsmanager get-secret-value --secret-id app",
     "aws --region us-east-1 ssm get-parameter --name db --with-decryption",
