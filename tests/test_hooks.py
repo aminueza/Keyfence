@@ -1,4 +1,5 @@
 import io
+import itertools
 import json
 import os
 import re
@@ -1271,6 +1272,114 @@ def test_a_100_kb_line_of_nested_command_starts_is_decided_quickly(piece):
     reason = hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
     assert time.perf_counter() - started < 2
     assert reason and "aws secretsmanager" in reason
+
+
+def test_a_long_line_of_command_prefixes_is_decided_quickly():
+    for command in ("X={ " * 4000, "X=do " * 4000, "/do" * 8000):
+        started = time.perf_counter()
+        decision = hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+        assert time.perf_counter() - started < 1, command[:12]
+        assert decision is None, command[:12]
+
+
+def test_a_secret_command_at_the_end_of_a_long_line_of_prefixes_is_still_refused():
+    command = "X={ " * 4000 + "aws secretsmanager get-secret-value --secret-id app"
+    started = time.perf_counter()
+    reason = hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+    assert time.perf_counter() - started < 1
+    assert reason and "aws secretsmanager" in reason
+
+
+@pytest.mark.parametrize("word", ["copy", "option", "night", "develop", "bwrap", "top"])
+def test_a_long_line_of_prefixes_ending_in_a_word_that_holds_a_tool_word_is_decided_quickly(word):
+    for command in ("X={ " * 4000 + word, "X=do " * 4000 + word, "/do" * 8000 + word):
+        started = time.perf_counter()
+        decision = hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+        assert time.perf_counter() - started < 1, command[:12] + word
+        assert decision is None, command[:12] + word
+
+
+@pytest.mark.parametrize("rule", [
+    (hooks._DUMP_COMMANDS, hooks._DUMP_HEAD_RE),
+    (hooks._NAMED_DUMP, hooks._NAMED_HEAD_RE),
+    (hooks._OPTION_DUMPS, hooks._OPTION_DUMPS_HEAD_RE),
+    (hooks._GH_AUTH_STATUS, hooks._GH_AUTH_STATUS_HEAD_RE),
+    (hooks._UNCHECKED_COMMANDS, hooks._UNCHECKED_HEAD_RE),
+])
+def test_a_head_pattern_is_the_tail_of_its_rule(rule):
+    rule_pattern, head_pattern = rule
+    assert rule_pattern.pattern.endswith(head_pattern.pattern)
+    assert rule_pattern.flags == head_pattern.flags
+
+
+def test_the_tool_head_is_one_alternation_of_the_unchecked_head():
+    assert hooks._UNCHECKED_TOOL in hooks._UNCHECKED_HEAD
+    assert hooks._UNCHECKED_TOOL_HEAD_RE.flags == hooks._UNCHECKED_HEAD_RE.flags
+
+
+def test_every_secret_command_starts_with_a_word_the_prefilter_reads():
+    alternatives = []
+    depth = 0
+    current = ""
+    for char in hooks._SECRET_BODY:
+        depth += char == "("
+        depth -= char == ")"
+        if char == "|" and depth == 0:
+            alternatives.append(current)
+            current = ""
+        else:
+            current += char
+    alternatives.append(current)
+    assert len(alternatives) == 20
+    for alternative in alternatives:
+        head = re.sub(r"^\(\?P<[a-z]+>", "", alternative)
+        assert head.startswith(hooks._SECRET_TOOLS), alternative[:40]
+
+
+@pytest.mark.parametrize("command", [
+    "kubectlfoo -o yaml get secrets/x",
+    "gcloudfoo secrets versions access 1 --secret=s",
+    "awsfoo secretsmanager get-secret-value --secret-id x",
+    "opfoo item get x --reveal",
+    "vaultfoo read kv/app",
+    "ghfoo auth token",
+    "azfoo keyvault secret show --id x",
+    "bwfoo get x",
+])
+def test_a_tool_word_glued_to_a_word_is_not_a_secret_command(command):
+    assert hooks._SECRET_COMMANDS.search(command) is None
+
+
+def test_the_anchor_start_class_holds_every_character_that_can_start_a_value_anchor():
+    anchor = re.compile(hooks._VALUE_ANCHOR_OR_REDIRECT)
+    starts = set()
+    for length in range(1, 5):
+        for candidate in itertools.product("a$&()<>\\`{}|;- ", repeat=length):
+            match = anchor.match("".join(candidate))
+            if match:
+                starts.add(match.group()[0])
+    assert starts == set(hooks._VALUE_ANCHOR_CHARS)
+
+
+def test_the_head_gates_never_allow_a_command_the_ungated_rules_refuse(monkeypatch):
+    corpus = [
+        "env", "printenv SECRET_TOKEN", "echo $SECRET_TOKEN", "export -p", "declare -x",
+        "aws secretsmanager get-secret-value --secret-id app", "gh auth status -t",
+        "gh auth token", "kubectl get secret x -o yaml", "vault kv get kv/app",
+        "op item get x --reveal", "aws" + " --x" * 9, "aws ssm get-parameter" + " --x" * 10,
+        "op item get x" + " --vault v" * 60 + " --reveal",
+        "kubectl get secret " + "x" * 3000 + " -o yaml",
+        "X=" + "{" * 17 + "b ls", "X=" + "a\\;" * 17 + "b ls", "X=" + "`" * 17 + "b ls",
+        "X=" + "${a}" * 17 + "b ls", "X=" + ">f" * 17 + "b ls", "X=" + "(a)" * 17 + "b ls",
+        "X=" * 30000,
+        "X=$(cmd) ls", "X=`cmd` ls", "X=(a) ls", "X=a>b ls", "X=${VAR} ls",
+        'X="a b" ls', "ls -la", "gcloud alpha" + " --x" * 10, "bw get" + " --x" * 10,
+    ]
+    monkeypatch.setattr(hooks._ChainScan, "_head_occurs", lambda self, head: True)
+    ungated = {c: hooks.decide({"tool_name": "Bash", "tool_input": {"command": c}}) for c in corpus}
+    monkeypatch.undo()
+    for command, reason in ungated.items():
+        assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}}) == reason
 
 
 @pytest.mark.parametrize("command", [
