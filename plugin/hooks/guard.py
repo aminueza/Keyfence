@@ -78,7 +78,7 @@ _PREFIXES = (
 _START = r"(?:^|[;&|(`{]|\b(?:then|do|else)\b)[^\S\n]*" + _WRAPPER_PATH + _PREFIXES + r"(?:(?:/[\w.-]+)+/)?"
 _DECLARE = r"(?:declare|typeset)(?P<opts>(?:\s+-[A-Za-z]+)*)"
 _FUNCTION_OPTION = re.compile(r"[fF]")
-_DUMP_END = r"\s*(?:[\"']\s*)?(?:$|[;&|)>`])"
+_DUMP_END = r"\s*(?:[\"']\s*)?(?=$|[;&|)>`])"
 _DUMP_COMMANDS = re.compile(
     _START + r"(?:env|printenv|export(?:\s+-p)?|set|\"(?:env|printenv|set)\"|'(?:env|printenv|set)'|" + _DECLARE + r")" + _DUMP_END,
     re.MULTILINE)
