@@ -756,8 +756,12 @@ _SHELL_TOKEN = re.compile(
     r"|(?P<word>(?:\\.|\$'(?:\\.|[^'\\])*'|'[^']*'|\"(?:\\.|[^\"\\])*\"|[^\s;&|()`<>'\"\\])+)"
     r"|(?P<cut>[;&|()`\n])|[^\S\n]+|.", re.S)
 _QUOTE_PIECE = re.compile(r"\$'((?:\\.|[^'\\])*)'|'([^']*)'|\"((?:\\.|[^\"\\])*)\"|\\(.)", re.S)
-_ANSI_C_ESCAPE = re.compile(r"\\(.)", re.S)
 _DOUBLE_QUOTE_ESCAPE = re.compile(r"\\([\\\"$`\n])")
+_ANSI_C_LETTERS = {
+    "a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f", "n": "\n", "r": "\r",
+    "t": "\t", "v": "\v", "\\": "\\", "'": "'", '"': '"', "?": "?",
+}
+_HEX_DIGITS = "0123456789abcdefABCDEF"
 _ALL_QUOTED = re.compile(r"(?:\$'(?:\\.|[^'\\])*'|'[^']*'|\"(?:\\.|[^\"\\])*\")+", re.S)
 _WORD_PARTS = re.compile(r"[=,:]+")
 _ASSIGNMENT = re.compile(r"[A-Za-z_]\w*=")
@@ -797,10 +801,54 @@ _SEARCH_OPTIONS = {
 }
 
 
+def _decode_ansi_c(body: str) -> str:
+    out: list[str] = []
+    index = 0
+    length = len(body)
+    while index < length:
+        if body[index] != "\\" or index + 1 == length:
+            out.append(body[index])
+            index += 1
+            continue
+        char = body[index + 1]
+        if char in _ANSI_C_LETTERS:
+            out.append(_ANSI_C_LETTERS[char])
+            index += 2
+            continue
+        if char in "01234567":
+            end = index + 2
+            while end < length and end < index + 4 and body[end] in "01234567":
+                end += 1
+            out.append(chr(int(body[index + 1:end], 8) & 0xFF))
+            index = end
+            continue
+        if char in "xXuU":
+            width = 2 if char in "xX" else 4 if char == "u" else 8
+            end = index + 2
+            limit = min(length, index + 2 + width)
+            while end < limit and body[end] in _HEX_DIGITS:
+                end += 1
+            if end == index + 2:
+                out.append("\\" + char)
+                index += 2
+                continue
+            code = int(body[index + 2:end], 16)
+            out.append(chr(code) if code <= 0x10FFFF else body[index:end])
+            index = end
+            continue
+        if char == "c" and index + 2 < length:
+            out.append(chr(ord(body[index + 2]) & 0x1F))
+            index += 3
+            continue
+        out.append("\\")
+        index += 1
+    return "".join(out)
+
+
 def _unquote(raw: str) -> str:
     def piece(match: re.Match) -> str:
         if match.group(1) is not None:
-            return _ANSI_C_ESCAPE.sub(r"\1", match.group(1))
+            return _decode_ansi_c(match.group(1))
         if match.group(2) is not None:
             return match.group(2)
         if match.group(3) is not None:
@@ -967,19 +1015,34 @@ def word_is_candidate(word: str, bare_names: bool) -> bool:
     return not _is_url_remainder(word) and any(c in word for c in "*?[")
 
 
+def _record_literal_path(word: str, found: list[str]) -> None:
+    if not word or word.startswith("-") or not any(c in word for c in "/._"):
+        return
+    found.append(word)
+    if any(glob in word for glob in "*?[") and not _is_url_remainder(word):
+        unglobbed = _GLOB.sub("", word)
+        if unglobbed and unglobbed != word:
+            found.append(unglobbed)
+        if _bracket_class_spans(word) and _may_name_sensitive(word):
+            found.extend(_expand_bracket_classes(word))
+
+
 def paths_in_command(command: str) -> list[str]:
     found: list[str] = []
-    for word in _WORD_SEPARATORS.split(_mask_url_spans(command)):
-        if not word or word.startswith("-") or not any(c in word for c in "/._"):
+    masked = _mask_url_spans(command)
+    for word in _WORD_SEPARATORS.split(masked):
+        _record_literal_path(word, found)
+    position = 0
+    while position < len(masked):
+        token = _SHELL_TOKEN.match(masked, position)
+        position = token.end()
+        if token.lastgroup != "word":
             continue
-        found.append(word)
-        if any(glob in word for glob in "*?["):
-            if not _is_url_remainder(word):
-                unglobbed = _GLOB.sub("", word)
-                if unglobbed and unglobbed != word:
-                    found.append(unglobbed)
-                if _bracket_class_spans(word) and _may_name_sensitive(word):
-                    found.extend(_expand_bracket_classes(word))
+        raw = token.group()
+        if not any(c in raw for c in "'\"\\"):
+            continue
+        for part in _WORD_PARTS.split(_unquote(raw)):
+            _record_literal_path(part, found)
     return found
 
 
