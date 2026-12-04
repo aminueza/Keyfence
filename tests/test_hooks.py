@@ -1309,10 +1309,36 @@ def test_the_tool_head_is_one_alternation_of_the_unchecked_head():
 
 
 def test_every_secret_command_starts_with_a_word_the_prefilter_reads():
-    assert hooks._SECRET_TOOL.pattern.split("|") == [
-        "aws", "op", "vault", "doppler", "kubectl", "gcloud", "az", "gh", "heroku", "infisical", "bw"]
-    for word in hooks._SECRET_TOOL.pattern.split("|"):
-        assert word in hooks._SECRET_BODY
+    alternatives = []
+    depth = 0
+    current = ""
+    for char in hooks._SECRET_BODY:
+        depth += char == "("
+        depth -= char == ")"
+        if char == "|" and depth == 0:
+            alternatives.append(current)
+            current = ""
+        else:
+            current += char
+    alternatives.append(current)
+    assert len(alternatives) == 20
+    for alternative in alternatives:
+        head = re.sub(r"^\(\?P<[a-z]+>", "", alternative)
+        assert head.startswith(hooks._SECRET_TOOLS), alternative[:40]
+
+
+@pytest.mark.parametrize("command", [
+    "kubectlfoo -o yaml get secrets/x",
+    "gcloudfoo secrets versions access 1 --secret=s",
+    "awsfoo secretsmanager get-secret-value --secret-id x",
+    "opfoo item get x --reveal",
+    "vaultfoo read kv/app",
+    "ghfoo auth token",
+    "azfoo keyvault secret show --id x",
+    "bwfoo get x",
+])
+def test_a_tool_word_glued_to_a_word_is_not_a_secret_command(command):
+    assert hooks._SECRET_COMMANDS.search(command) is None
 
 
 def test_the_anchor_start_class_holds_every_character_that_can_start_a_value_anchor():
