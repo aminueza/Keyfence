@@ -308,6 +308,111 @@ def test_a_long_heredoc_run_is_decided():
     assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": "cat <<A\n" + "cat <<A\n" * 3000}}) is None
 
 
+@pytest.mark.parametrize("command", [
+    'sed -i "s/.e*//" f',
+    "echo '*.k*' >> .gitignore",
+    "printf '%s\\n' '.e*' > patterns.txt",
+    "awk '/id_*/' log.txt",
+    "sed -n '/id_*/p' log.txt",
+    "sed -e 's/a/b/g' -e '/.e*/d' f",
+    "sed -i 's|id_*|x|g; 3,$d' f",
+    "sed -n -e '/id_*/p' -e '$=' f",
+    "sed --expression '/.e*/d' f",
+    "gawk -F, -v n=2 '/id_*/ { print $n }' f",
+    "awk -- '/.e*/' f",
+    "sed -l 70 -n '/id_*/p' f",
+    "sed --line-length 70 '/.e*/d' f",
+    "awk --assign n=2 '/id_*/ { print $n }' f",
+    "printf '%s\\n' '.e*' '*.k*' >> .gitignore && true",
+    "echo '.e*'",
+    "cd x && echo '*.k*' >> .gitignore",
+    "sudo sed -i 's/.e*//' f",
+    "FOO=1 awk -F: '$1 ~ /id_*/ { print $2 }' f",
+    "awk '/.e*/' f > out.txt",
+])
+def test_a_quoted_text_word_of_a_text_command_is_not_read_as_a_file_glob(command):
+    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}}) is None
+
+
+@pytest.mark.parametrize("command", [
+    "cat $(echo '.e*')",
+    "cat `printf '.e*'`",
+    "cat \"$(echo '.e*')\"",
+    "cat $(true; echo '.e*')",
+    "echo 'cat .e*' | sh",
+    "printf 'cat .e*' | bash",
+    "sed '1e cat .e*' f",
+    "sed 's/^/cat .e*/e' f",
+    "sed -e 's/a/b/' -e '1e cat .e*' f",
+    "sed 's/x/cat .e*/' f | sh",
+    "eval echo '.e*'",
+    "echo 'cat .e*' > p; sh p",
+    "echo 'cat .e*' > p && . p",
+    "source <(echo 'cat .e*')",
+    "python3 <(echo 'cat .e*')",
+    "printf 'cat .e*' > >(python3 x.py)",
+    "( echo 'cat .e*' ) | python3 x.py",
+    "eval $(:) awk 1 '.e*'",
+    "eval `:` awk 1 '.e*'",
+    "sed -e 's/.*/cat .e*/' -e e f",
+    "sed -e 's/$/ .e*/' -e 's/^/cat /e' f",
+    "sed -ne 's/.*/cat .e*/' -e e f",
+    "sed -f script.sed 's/.e*//' f",
+    "sed --e 's/.*/cat .e*/' --e e f",
+    "sed --expr='s/.*/cat .e*/' f",
+    "sed -n --f p 's/.e*//' f",
+    "echo 'cat .e*' > p; awk -bf p",
+    "echo 'cat .e*' > p; gawk --fi p",
+    "echo 'cat .e*' > p; gawk -l p 1",
+    "echo 'cat .e*' > p; awk -W exec p",
+    "printf 'break 1\\nrun\\neval system(\"cat %s\")\\n' '.e*' | gawk -D 'BEGIN{x=1}'",
+    "printf 'break 1\\nrun\\neval system(\"cat %s\")\\n' '.e*' > p; gawk -Dp 'BEGIN{x=1}'",
+    "printf 'break 1\\nrun\\neval system(\"cat %s\")\\n' '.e*' > p; gawk --debug=p 'BEGIN{x=1}'",
+    "echo 'cat .e*' > p; sed e p",
+    "awk -v 'c=cat .e*' 'BEGIN{system(c)}'",
+    "awk '{system(c)}' 'c=cat .e*' /etc/hostname",
+    "awk -f prog.awk '.e*'",
+    "gawk 'BEGIN{f=\"sys\" \"tem\"; @f(\"cat .e*\")}'",
+    "echo 'cat .e*' > p; awk '{system($0)}' p",
+    "printf '%s\\n' '.e*' > p; cat $(cat p)",
+    "printf '%s\\n' '.e*' > p; read x < p; cat $x",
+    "echo 'cat .e*' > p; /bin/sh p",
+    "echo 'cat .e*' > p; $SHELL p",
+    "echo 'cat .e*' > p; s\\h p",
+    "echo 'cat .e*' > p; 's'h p",
+    "echo 'cat .e*' > p; if :; then . p; fi",
+    "echo 'cat .e*' > p; command . p",
+    "echo 'cat .e*' > p; chmod +x p; ./p",
+    "echo 'cat .e*' > p; ash p",
+    "echo 'x' &> >(cat .e*)",
+    "echo 'cat .e*' > p && git -c core.hooksPath=. status",
+    "printf -v x '.e*'; cat $x",
+    "printf -v x '.e*'; sed -n p $x",
+    "echo 'cat .e*' > p; printf -v 'a[$(sh p)]' x",
+    "echo 'cat .e*' > p; printf '-va[$(sh p)]' x",
+    "printf -v x '.e*'; echo \"$(sed -n p ${x})\"",
+    "awk 'BEGIN{system(\"cat .e*\")}'",
+    "awk 'BEGIN { print \"cat .e*\" | \"sh\" }'",
+    "echo .e*",
+    "sed 's/a/b/' .e*",
+])
+def test_a_text_word_on_a_line_that_could_run_it_is_read_as_a_glob(command):
+    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+
+
+@pytest.mark.parametrize("command", [
+    "sed '" + " " * 100000 + "x' f",
+    "sed '" + " ;" * 50000 + "x' f",
+    "awk '" + "\"x\" " * 20000 + "system'",
+    "awk '|\"" + "\\\"" * 50000 + "'",
+])
+def test_a_long_text_command_is_decided_quickly(command):
+    started = time.perf_counter()
+    reason = hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+    assert time.perf_counter() - started < 2
+    assert reason is None
+
+
 def test_a_path_after_a_search_pattern_is_still_read_as_a_glob():
     assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": "grep x .e*"}})
     assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": "rg pat .e*"}})
