@@ -88,6 +88,27 @@ def test_paths_in_command_reports_the_word_and_the_name_without_the_glob():
     assert hooks.paths_in_command("cat .env") == [".env"]
 
 
+# #353: a glob stored in a variable still reaches the file, because bash leaves it unexpanded in the assignment.
+@pytest.mark.parametrize("command", [
+    "x=.e*; cat $x",
+    "x='.e*'; cat $x",
+    'x=".e*"; cat $x',
+    "export x=.e*; cat $x",
+])
+def test_a_glob_stored_in_an_assignment_is_refused_at_the_read(command):
+    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+
+
+@pytest.mark.parametrize("command", [
+    "FOO=1 grep \"id_*\" src",
+    "FOO=1 make",
+    "x=1; echo $x",
+    "x=hello; echo $x",
+])
+def test_an_assignment_that_holds_no_glob_keeps_the_command_read(command):
+    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}}) is None
+
+
 def test_a_glob_that_stands_in_for_a_character_of_the_name_is_refused():
     assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": "cat ~/.aws/credential?"}})
 
