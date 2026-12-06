@@ -896,6 +896,7 @@ def globs_naming_sensitive(command: str, bare_names: bool = False) -> list[str]:
 def _scan_for_globs(masked: str, bare_names: bool, found: list[str], budget: _Budget, depth: int) -> None:
     at_start = True
     git_next = False
+    rescan_next = False
     redirect = ""
     search: _SearchArgs | None = None
     heredocs: list[tuple[str, bool]] = []
@@ -918,6 +919,8 @@ def _scan_for_globs(masked: str, bare_names: bool, found: list[str], budget: _Bu
         text = _unquote(raw)
         if depth < _SEARCH_DEPTH and '"' in raw and ("$(" in raw or "`" in raw):
             _scan_for_globs(raw.replace('"', " "), bare_names, found, budget, depth + 1)
+        if rescan_next and depth < _SEARCH_DEPTH:
+            _scan_for_globs(_unquote(raw), bare_names, found, budget, depth + 1)
         if redirect:
             if redirect == "<<" and depth < _SEARCH_DEPTH:
                 delimiter = text
@@ -937,6 +940,10 @@ def _scan_for_globs(masked: str, bare_names: bool, found: list[str], budget: _Bu
                 continue
         elif at_start:
             low = text.lower()
+            if low == "eval":
+                rescan_next = True
+                at_start = True
+                continue
             if low == "git":
                 git_next, at_start = True, False
                 continue

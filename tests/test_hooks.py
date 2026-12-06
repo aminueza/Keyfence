@@ -88,6 +88,26 @@ def test_paths_in_command_reports_the_word_and_the_name_without_the_glob():
     assert hooks.paths_in_command("cat .env") == [".env"]
 
 
+# #354: `eval` runs its words again, so a glob inside a quoted word reaches a secret file.
+@pytest.mark.parametrize("command", [
+    "eval echo '$(cat .e*)'",
+    'eval "cat \\".e*\\""',
+    "eval cat .e*",
+])
+def test_a_quoted_word_that_eval_runs_again_is_refused(command):
+    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+
+
+@pytest.mark.parametrize("command", [
+    'eval "$(ssh-agent -s)"',
+    "eval echo hello",
+    "ls -la",
+    "git status",
+])
+def test_eval_that_runs_no_secret_file_keeps_its_decision(command):
+    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}}) is None
+
+
 def test_a_glob_that_stands_in_for_a_character_of_the_name_is_refused():
     assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": "cat ~/.aws/credential?"}})
 
