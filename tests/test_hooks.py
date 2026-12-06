@@ -88,6 +88,31 @@ def test_paths_in_command_reports_the_word_and_the_name_without_the_glob():
     assert hooks.paths_in_command("cat .env") == [".env"]
 
 
+# #381: `declare -p NAME` prints that variable's value; only the bare option was refused.
+@pytest.mark.parametrize("command", [
+    "declare -p X",
+    "declare -p X Y",
+    "typeset -p X",
+    "declare -px X",
+    "declare -x X",
+])
+def test_a_named_parameter_dump_is_refused(command):
+    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+
+
+@pytest.mark.parametrize("command", [
+    "declare -f",
+    "declare -F",
+    "declare -fx",
+    "declare -f my_func",
+    "typeset -f",
+    "declare -x X=1",
+    "export X=1",
+])
+def test_a_function_listing_or_an_assignment_stays_allowed(command):
+    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}}) is None
+
+
 def test_a_glob_that_stands_in_for_a_character_of_the_name_is_refused():
     assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": "cat ~/.aws/credential?"}})
 
