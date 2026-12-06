@@ -121,7 +121,7 @@ _SECRET_COMMANDS = re.compile(_START + r"(?P<cmd>" + _SECRET_BODY + r")\b", re.I
 _SECRET_IN_PREFIX = re.compile(r"(?P<cmd>(?<![\w-])(?:" + _SECRET_BODY + r"))\b", re.IGNORECASE)
 
 _SIMPLE_ASSIGNMENT = re.compile(r"(?:^|[;&|(`{]|\b(?:then|do|else)\b)[^\S\n]*([A-Za-z_]\w*)=([^\s;&|`]+)")
-_EXPANDED_NAME = re.compile(r"\$([A-Za-z_]\w*)\s+")
+_EXPANDED_NAME = re.compile(r"(?:^|[;&|(`{]|\b(?:then|do|else)\b)[^\S\n]*\$([A-Za-z_]\w*)\s+", re.MULTILINE)
 
 _EXPANSION_HEAD = re.compile(
     r"(?:^|[;&|(`{]|\b(?:then|do|else)\b)[^\S\n]*(?:\$\{[^}\n]*\}|\$\([^)\n]*\)|\$[A-Za-z_]\w*)\s+"

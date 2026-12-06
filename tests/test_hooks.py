@@ -103,6 +103,7 @@ def test_an_expansion_in_front_of_the_command_does_not_hide_it(command):
     "$EDITOR notes.md",
     "$PYTHON -m pytest",
     "X=1; echo $X",
+    "A=gh; echo $A auth token",
     "ls -la",
 ])
 def test_an_expansion_that_runs_no_watched_command_stays_allowed(command):
