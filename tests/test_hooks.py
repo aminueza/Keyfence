@@ -88,6 +88,27 @@ def test_paths_in_command_reports_the_word_and_the_name_without_the_glob():
     assert hooks.paths_in_command("cat .env") == [".env"]
 
 
+# #359: an expansion as the first word hides which command runs, and the words after it are a secret command.
+@pytest.mark.parametrize("command", [
+    "$EMPTY gh auth token",
+    "${EMPTY} doppler secrets",
+    "$(true) gh auth token",
+    "G=gh; $G auth token",
+])
+def test_an_expansion_in_front_of_the_command_does_not_hide_it(command):
+    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+
+
+@pytest.mark.parametrize("command", [
+    "$EDITOR notes.md",
+    "$PYTHON -m pytest",
+    "X=1; echo $X",
+    "ls -la",
+])
+def test_an_expansion_that_runs_no_watched_command_stays_allowed(command):
+    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}}) is None
+
+
 def test_a_glob_that_stands_in_for_a_character_of_the_name_is_refused():
     assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": "cat ~/.aws/credential?"}})
 

@@ -119,6 +119,13 @@ _SECRET_BODY = (
 )
 _SECRET_COMMANDS = re.compile(_START + r"(?P<cmd>" + _SECRET_BODY + r")\b", re.IGNORECASE | re.MULTILINE)
 _SECRET_IN_PREFIX = re.compile(r"(?P<cmd>(?<![\w-])(?:" + _SECRET_BODY + r"))\b", re.IGNORECASE)
+
+_SIMPLE_ASSIGNMENT = re.compile(r"(?:^|[;&|(`{]|\b(?:then|do|else)\b)[^\S\n]*([A-Za-z_]\w*)=([^\s;&|`]+)")
+_EXPANDED_NAME = re.compile(r"\$([A-Za-z_]\w*)\s+")
+
+_EXPANSION_HEAD = re.compile(
+    r"(?:^|[;&|(`{]|\b(?:then|do|else)\b)[^\S\n]*(?:\$\{[^}\n]*\}|\$\([^)\n]*\)|\$[A-Za-z_]\w*)\s+"
+    r"(?P<cmd>(?:" + _SECRET_BODY.replace("(?P<doppler>", "(?:") + r"))\b", re.IGNORECASE | re.MULTILINE)
 _READING = re.compile(_START + r"\Z", re.IGNORECASE | re.MULTILINE)
 _AWS_VAULT = re.compile(r"aws-vault", re.IGNORECASE)
 _WITH_DECRYPTION = re.compile(r"--with-decryption", re.IGNORECASE)
@@ -1228,6 +1235,19 @@ def refusal_for_command(command: str) -> str | None:
     m = _secret_command(command, [m.start() for m in _NEWLINE.finditer(command)], ends)
     if m:
         return f"`{m.group('cmd')}` prints secret values"
+    m = _EXPANSION_HEAD.search(command)
+    if m:
+        return "a variable or substitution in front of it hides which command runs, and the words after it are a secret command"
+    assigned = {name: value for name, value in _SIMPLE_ASSIGNMENT.findall(command)}
+    for m in _EXPANDED_NAME.finditer(command):
+        value = assigned.get(m.group(1))
+        if value is None:
+            continue
+        rest = command[m.end():]
+        joined = f"{value} {rest}"
+        if _SECRET_IN_PREFIX.match(joined):
+            return (f"`{m.group(0).strip()}` is assigned `{value}` on the same line, and the words after it are a "
+                    "secret command")
     m = _UNCHECKED_COMMANDS.search(command)
     if m and m.group("kf_long") is not None:
         return (f"a `NAME=value` word in it holds more than {_VALUE_ANCHOR_LIMIT} of `{{`, `${{ }}`, `( )`, a "
