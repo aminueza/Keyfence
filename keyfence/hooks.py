@@ -1240,6 +1240,53 @@ def refusal_for_command(command: str) -> str | None:
     return None
 
 
+_POWERSHELL_LINE_JOIN = re.compile(r"`(\r?\n)")
+
+
+def _join_backtick_lines(command: str) -> str:
+    out = list(command)
+    in_single = False
+    i = 0
+    while i < len(out) - 1:
+        if out[i] == "'" and not (i and out[i - 1] == "'"):
+            in_single = not in_single
+        if out[i] == "`" and not in_single:
+            nxt = out[i + 1]
+            if nxt in "\n\r":
+                out[i] = " "
+                if nxt == "\r" and i + 2 < len(out) and out[i + 2] == "\n":
+                    out[i + 1] = out[i + 2] = " "
+                    i += 3
+                else:
+                    out[i + 1] = " "
+                    i += 2
+                continue
+            i += 2
+            continue
+        i += 1
+    return "".join(out)
+
+
+def _shell_refusal(command: str) -> str | None:
+    oversized = _refusal_for_too_many_bracket_classes(command)
+    if oversized:
+        return oversized
+    for path in paths_in_command(command):
+        if is_sensitive(path):
+            return _reason(path)
+    try:
+        globs = globs_naming_sensitive(command)
+    except _GlobBudgetSpent:
+        return _GLOB_BUDGET_REFUSAL
+    if globs:
+        return _reason(globs[0])
+    why = refusal_for_command(command)
+    if why:
+        return (f"keyfence blocked this command: {why}. Secrets must not enter the model "
+                "context. Ask the user to run it themselves if the output is needed.")
+    return None
+
+
 def decide(payload: dict) -> str | None:
     tool = str(payload.get("tool_name", "")).lower()
     tool_input = payload.get("tool_input") or {}
@@ -1264,6 +1311,12 @@ def decide(payload: dict) -> str | None:
         return None
     if tool in SHELL_TOOLS:
         command = tool_input.get("command") or ""
+        if tool == "powershell":
+            joined = _join_backtick_lines(command)
+            if joined != command:
+                why = _shell_refusal(joined)
+                if why:
+                    return why
         oversized = _refusal_for_too_many_bracket_classes(command)
         if oversized:
             return oversized

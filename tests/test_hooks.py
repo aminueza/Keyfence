@@ -88,6 +88,26 @@ def test_paths_in_command_reports_the_word_and_the_name_without_the_glob():
     assert hooks.paths_in_command("cat .env") == [".env"]
 
 
+# #368: PowerShell joins a line that ends in a backtick before it reads the words.
+@pytest.mark.parametrize("command", [
+    "gh `\nauth token",
+    "gh auth `\ntoken",
+    "gh `\r\nauth token",
+])
+def test_a_powershell_backtick_newline_does_not_hide_the_secret_command(command):
+    assert hooks.decide({"tool_name": "PowerShell", "tool_input": {"command": command}})
+
+
+@pytest.mark.parametrize("command", [
+    "gh ` auth token",
+    "gh '`\nauth token'",
+    "echo hi",
+    "ls -la",
+])
+def test_a_powershell_backtick_that_joins_nothing_keeps_its_decision(command):
+    assert hooks.decide({"tool_name": "PowerShell", "tool_input": {"command": command}}) is None
+
+
 def test_a_glob_that_stands_in_for_a_character_of_the_name_is_refused():
     assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": "cat ~/.aws/credential?"}})
 
