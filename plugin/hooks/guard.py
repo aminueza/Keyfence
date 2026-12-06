@@ -58,6 +58,7 @@ _VALUE = rf"{_PLAIN_RUN}(?:(?=[\"'$\\])(?:{_VALUE_PIECE}){_PLAIN_RUN})*"
 _VALUE_ANCHOR = r"\$\{(?:[^{}]|\{[^{}]*\})*\}|\([^()]*\)|[`{$]|\\[;&|()<>`{]"
 _VALUE_ANCHOR_OR_REDIRECT = _VALUE_ANCHOR + r"|(?:&>>?|>\||[<>]{1,3})&?"
 _ANCHORED_VALUE = rf"{_VALUE}(?:(?:{_VALUE_ANCHOR_OR_REDIRECT}){_VALUE}){{0,{_VALUE_ANCHOR_LIMIT}}}"
+_REDIRECT_PREFIX = r"(?:\d*)(?:&>>?|>\||[<>]{1,3})&?(?:\S+|\s+\S+)?\s+"
 _ASSIGNMENT_VALUE = rf"(?=(?P<kf_value>{_ANCHORED_VALUE}(?:[\"'()]\S*)?))(?P=kf_value)"
 _AWS_VAULT_WORDS = 16
 _PREFIX_WORD = (r"(?:sudo|xargs|nohup|time|nice|exec|env|timeout|doas|stdbuf|command|builtin|eval"
@@ -73,7 +74,7 @@ _PREFIXES = (
     rf"|doas(?=(?P<kf_doas>(?:\s+-[aCu]\s+\S+|\s+{_LONG_OPTION}|\s+-\w+)*))(?P=kf_doas)(?:\s+--)?\s+"
     rf"|stdbuf(?=(?P<kf_stdbuf>(?:\s+-[oie]\s+\S+|\s+--(?:input|output|error)(?:[=\s]\S+)?"
     rf"|\s+{_LONG_OPTION}|\s+-\w+)*))(?P=kf_stdbuf)(?:\s+--)?\s+"
-    rf"|aws-vault\s+exec\s+(?:(?!--[^\S\n])(?!{_PREFIX_WORD}(?![\w-]))\S+[^\S\n]+){{0,{_AWS_VAULT_WORDS}}}"
+    rf"|{_REDIRECT_PREFIX}|aws-vault\s+exec\s+(?:(?!--[^\S\n])(?!{_PREFIX_WORD}(?![\w-]))\S+[^\S\n]+){{0,{_AWS_VAULT_WORDS}}}"
     rf"(?:--[^\S\n]+)?)*")
 _START = r"(?:^|[;&|(`{]|\b(?:then|do|else)\b)[^\S\n]*" + _WRAPPER_PATH + _PREFIXES + r"(?:(?:/[\w.-]+)+/)?"
 _DECLARE = r"(?:declare|typeset)(?P<opts>(?:\s+-[A-Za-z]+)*)"

@@ -88,6 +88,20 @@ def test_paths_in_command_reports_the_word_and_the_name_without_the_glob():
     assert hooks.paths_in_command("cat .env") == [".env"]
 
 
+# #358: bash takes a redirection anywhere in a simple command, so one in front of the name hid it.
+@pytest.mark.parametrize("command", [
+    "2>&1 doppler secrets",
+    "echo hi && 2>&1 doppler secrets",
+    "true;2>&1 env",
+    ">/dev/null gh auth token",
+    "<in.txt gh auth token",
+    "&>log gh auth token",
+    "{ 2>&1 gh auth token; }",
+])
+def test_a_redirect_in_front_of_the_command_does_not_hide_it(command):
+    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+
+
 def test_a_glob_that_stands_in_for_a_character_of_the_name_is_refused():
     assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": "cat ~/.aws/credential?"}})
 
