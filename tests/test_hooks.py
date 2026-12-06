@@ -88,6 +88,28 @@ def test_paths_in_command_reports_the_word_and_the_name_without_the_glob():
     assert hooks.paths_in_command("cat .env") == [".env"]
 
 
+# #366: `_DUMP_END` consumed the separator, so the next command start was never seen.
+@pytest.mark.parametrize("command", [
+    "declare -f; env",
+    "declare -F | env",
+    "typeset -f;printenv",
+    "declare -f && env",
+    "declare -f; \nenv",
+])
+def test_a_dump_after_declare_f_and_a_separator_is_refused(command):
+    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+
+
+@pytest.mark.parametrize("command", [
+    "declare -f",
+    "declare -F",
+    "typeset -f my_func",
+    "declare -f; echo done",
+])
+def test_declare_f_alone_stays_allowed(command):
+    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}}) is None
+
+
 def test_a_glob_that_stands_in_for_a_character_of_the_name_is_refused():
     assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": "cat ~/.aws/credential?"}})
 
