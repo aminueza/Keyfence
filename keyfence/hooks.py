@@ -1032,6 +1032,8 @@ def paths_in_command(command: str) -> list[str]:
     masked = _mask_url_spans(command)
     for word in _WORD_SEPARATORS.split(masked):
         _record_literal_path(word, found)
+    if not any(c in masked for c in "'\"\\"):
+        return found
     position = 0
     while position < len(masked):
         token = _SHELL_TOKEN.match(masked, position)
