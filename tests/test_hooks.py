@@ -88,7 +88,41 @@ def test_paths_in_command_reports_the_word_and_the_name_without_the_glob():
     assert hooks.paths_in_command("cat .env") == [".env"]
 
 
-# #353: a glob stored in a variable still reaches the file, because bash leaves it unexpanded in the assignment.
+@pytest.mark.parametrize("command", [
+    "declare -p X",
+    "declare -p X Y",
+    "typeset -p X",
+    "declare -px X",
+    "typeset -px X",
+    "declare X",
+    "typeset X",
+    "declare -f my_func; env",
+    "typeset -f fn | printenv",
+    "declare -x X; set",
+    "declare -f; env",
+])
+def test_a_named_parameter_dump_is_refused(command):
+    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+
+
+@pytest.mark.parametrize("command", [
+    "declare -f",
+    "declare -F",
+    "declare -fx",
+    "declare -f my_func",
+    "typeset -f",
+    "declare -x X=1",
+    "export X=1",
+    "declare -x X",
+    "declare -a arr",
+    "declare -A map",
+    "declare -i n",
+    "typeset -r CONST",
+])
+def test_a_function_listing_or_an_assignment_stays_allowed(command):
+    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}}) is None
+
+
 @pytest.mark.parametrize("command", [
     "x=.e*; cat $x",
     "x='.e*'; cat $x",
@@ -347,6 +381,124 @@ def test_a_quote_that_the_shell_does_not_pair_does_not_hide_a_command(command):
 
 def test_a_long_heredoc_run_is_decided():
     assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": "cat <<A\n" + "cat <<A\n" * 3000}}) is None
+
+
+@pytest.mark.parametrize("command", [
+    'sed -i "s/.e*//" f',
+    "echo '*.k*' >> .gitignore",
+    "printf '%s\\n' '.e*' > patterns.txt",
+    "awk '/id_*/' log.txt",
+    "sed -n '/id_*/p' log.txt",
+    "sed -e 's/a/b/g' -e '/.e*/d' f",
+    "sed -i 's|id_*|x|g; 3,$d' f",
+    "sed -n -e '/id_*/p' -e '$=' f",
+    "sed --expression '/.e*/d' f",
+    "gawk -F, -v n=2 '/id_*/ { print $n }' f",
+    "awk -- '/.e*/' f",
+    "sed -l 70 -n '/id_*/p' f",
+    "sed --line-length 70 '/.e*/d' f",
+    "awk --assign n=2 '/id_*/ { print $n }' f",
+    "printf '%s\\n' '.e*' '*.k*' >> .gitignore && true",
+    "echo '.e*'",
+    "cd x && echo '*.k*' >> .gitignore",
+    "sudo sed -i 's/.e*//' f",
+    "FOO=1 awk -F: '$1 ~ /id_*/ { print $2 }' f",
+    "awk '/.e*/' f > out.txt",
+])
+def test_a_quoted_text_word_of_a_text_command_is_not_read_as_a_file_glob(command):
+    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}}) is None
+
+
+@pytest.mark.parametrize("command", [
+    "cat $(echo '.e*')",
+    "cat `printf '.e*'`",
+    "cat \"$(echo '.e*')\"",
+    "cat $(true; echo '.e*')",
+    "echo 'cat .e*' | sh",
+    "printf 'cat .e*' | bash",
+    "sed '1e cat .e*' f",
+    "sed 's/^/cat .e*/e' f",
+    "sed -e 's/a/b/' -e '1e cat .e*' f",
+    "sed 's/x/cat .e*/' f | sh",
+    "eval echo '.e*'",
+    "echo 'cat .e*' > p; sh p",
+    "echo 'cat .e*' > p && . p",
+    "source <(echo 'cat .e*')",
+    "python3 <(echo 'cat .e*')",
+    "printf 'cat .e*' > >(python3 x.py)",
+    "( echo 'cat .e*' ) | python3 x.py",
+    "eval $(:) awk 1 '.e*'",
+    "eval `:` awk 1 '.e*'",
+    "sed -e 's/.*/cat .e*/' -e e f",
+    "sed -e 's/$/ .e*/' -e 's/^/cat /e' f",
+    "sed -ne 's/.*/cat .e*/' -e e f",
+    "sed -f script.sed 's/.e*//' f",
+    "sed --e 's/.*/cat .e*/' --e e f",
+    "sed --expr='s/.*/cat .e*/' f",
+    "sed -n --f p 's/.e*//' f",
+    "echo 'cat .e*' > p; awk -bf p",
+    "echo 'cat .e*' > p; gawk --fi p",
+    "echo 'cat .e*' > p; gawk -l p 1",
+    "echo 'cat .e*' > p; awk -W exec p",
+    "printf 'break 1\\nrun\\neval system(\"cat %s\")\\n' '.e*' | gawk -D 'BEGIN{x=1}'",
+    "printf 'break 1\\nrun\\neval system(\"cat %s\")\\n' '.e*' > p; gawk -Dp 'BEGIN{x=1}'",
+    "printf 'break 1\\nrun\\neval system(\"cat %s\")\\n' '.e*' > p; gawk --debug=p 'BEGIN{x=1}'",
+    "echo 'cat .e*' > p; sed e p",
+    "awk -v 'c=cat .e*' 'BEGIN{system(c)}'",
+    "awk '{system(c)}' 'c=cat .e*' /etc/hostname",
+    "awk -f prog.awk '.e*'",
+    "gawk 'BEGIN{f=\"sys\" \"tem\"; @f(\"cat .e*\")}'",
+    "echo 'cat .e*' > p; awk '{system($0)}' p",
+    "printf '%s\\n' '.e*' > p; cat $(cat p)",
+    "printf '%s\\n' '.e*' > p; read x < p; cat $x",
+    "echo 'cat .e*' > p; /bin/sh p",
+    "echo 'cat .e*' > p; $SHELL p",
+    "echo 'cat .e*' > p; s\\h p",
+    "echo 'cat .e*' > p; 's'h p",
+    "echo 'cat .e*' > p; if :; then . p; fi",
+    "echo 'cat .e*' > p; command . p",
+    "echo 'cat .e*' > p; chmod +x p; ./p",
+    "echo 'cat .e*' > p; ash p",
+    "echo 'x' &> >(cat .e*)",
+    "echo 'cat .e*' > p && git -c core.hooksPath=. status",
+    "printf -v x '.e*'; cat $x",
+    "printf -v x '.e*'; sed -n p $x",
+    "echo 'cat .e*' > p; printf -v 'a[$(sh p)]' x",
+    "echo 'cat .e*' > p; printf '-va[$(sh p)]' x",
+    "printf -v x '.e*'; echo \"$(sed -n p ${x})\"",
+    "awk 'BEGIN{system(\"cat .e*\")}'",
+    "awk 'BEGIN { print \"cat .e*\" | \"sh\" }'",
+    "echo .e*",
+    "sed 's/a/b/' .e*",
+])
+def test_a_text_word_on_a_line_that_could_run_it_is_read_as_a_glob(command):
+    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+
+
+@pytest.mark.parametrize("command", [
+    "sed '" + " " * 100000 + "x' f",
+    "sed '" + " ;" * 50000 + "x' f",
+    "awk '" + "\"x\" " * 20000 + "system'",
+    "awk '|\"" + "\\\"" * 50000 + "'",
+])
+def test_a_long_text_command_is_decided_quickly(command):
+    started = time.perf_counter()
+    reason = hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+    assert time.perf_counter() - started < 2
+    assert reason is None
+
+
+@pytest.mark.parametrize("command, refused", [
+    ("awk 'system" + '"\\' * 10000 + "' f", False),
+    ("awk 'system" + '"\\' * 20000 + "' f", False),
+    ("cat .en?; awk '|" + '"\\' * 50000 + "'", True),
+    ("awk '|\"" + '\\"' * 8000 + "\\\nx'", False),
+])
+def test_an_awk_string_that_ends_in_a_backslash_is_decided_quickly(command, refused):
+    started = time.perf_counter()
+    reason = hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+    assert time.perf_counter() - started < 2
+    assert bool(reason) is refused
 
 
 def test_a_path_after_a_search_pattern_is_still_read_as_a_glob():
@@ -985,6 +1137,138 @@ def test_bash_commands_that_print_secrets_are_blocked(command):
 
 
 @pytest.mark.parametrize("command", [
+    "gh \\\nauth token", "doppler \\\nsecrets", "gh auth \\\ntoken",
+    "aws --region x \\\nsecretsmanager get-secret-value --secret-id y",
+    "echo hi && gh \\\n  auth token", 'echo "$(gh \\\nauth token)"', "echo `gh \\\nauth token`",
+    "en\\\nv", "export -\\\np", "kubectl get secret x \\\n-o yaml", "op \\\nread op://v/i/f",
+    "gh \\\n\\\nauth token", "cat .e\\\nnv", "cat .e\\\n*", "cat ./id_rs\\\na", "cat ./server.pe\\\nm",
+    "cat .npmr\\\nc",
+])
+def test_a_backslash_newline_does_not_hide_what_bash_joins(command):
+    reason = hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+    assert reason and "keyfence blocked" in reason
+
+
+@pytest.mark.parametrize("command", [
+    "# don't\ngh \\\nauth token", "cat <<EOF\ndon't\nEOF\ngh \\\nauth token",
+    "cat <<-EOF\n\tdon't\n\tEOF\ngh \\\nauth token", "echo \\$'a\\' ; gh \\\nauth token",
+    "# c \\\ngh \\\nauth token", "echo x #c \\\ngh \\\nauth token", "# c \\\necho \" #\" ; gh \\\nauth token",
+    "echo 'x' ; gh \\\nauth token", "echo $'a\\\\' && gh \\\nauth token", "echo $'it\\'s' ; gh \\\nauth token",
+    "echo \"it's\" && gh \\\nauth token", "echo \"a\\\"b\" ; gh \\\nauth token",
+    "\"$(printf '%s\"' x)\" ; gh \\\nauth token", "cat <<'EOF'\nx \\\nEOF\ngh \\\nauth token",
+    "cat <<EOF\nx \\\nEOF\nEOF\ngh \\\nauth token",
+    "echo `echo '`\n# c \\\ngh \\\nauth token", "echo \"`echo '`\"\necho x #c \\\ndoppler \\\nsecrets",
+    "(( y = 1<<2 ))\n# c \\\ngh \\\nauth token", "echo $((1<<2))\n# c \\\ngh \\\nauth token",
+    "$(cat <<EOF\ndon't\nEOF\n)\n# c \\\ngh \\\nauth token",
+    "\"$(case x in a) echo \"it's\";; esac)\"\n# c \\\ngh \\\nauth token",
+    "\"$(case x in a) echo \"it's\";; esac)\"\ngh \\\nauth token",
+    "((echo \"(\" ) )\n# c \\\ngh \\\nauth token", "echo $((echo \"(\" ) )\n# c \\\ngh \\\nauth token",
+    "echo $[1<<2]\n# c \\\ngh \\\nauth token", "echo ${x:-a<<b}\n# c \\\ngh \\\nauth token",
+    "cat <<'EOF'\r\nx\r\nEOF\r\n# c \\\ngh \\\nauth token", "cat <<EOF\nx \\\r\nEOF\n# c \\\ngh \\\nauth token",
+    "echo $$'a\\'\n# c \\\ngh \\\nauth token\n# '",
+    "echo $(( $(echo \"1\") << 1 ))\n# c \\\ngh \\\nauth token", "(( $(echo \"1\") << 1 ))\n# c \\\ngh \\\nauth token",
+    "echo $[ $(echo \"1\") << 1 ]\n# c \\\ngh \\\nauth token", "for ((i=0; i<<2; i++)); do :; done\n# c \\\ngh \\\nauth token",
+    "echo $(( $(echo \"1\") << 1 ))\n# c \\\ngh \\\nauth token\n1",
+    "# c \\\nX=$(:)# gh \\\nauth token", "# c \\\nX=`:`# gh \\\nauth token",
+    "# c \\\nX=$((0))# gh \\\nauth token", "# c \\\n(true)# c \\\ngh \\\nauth token",
+])
+def test_shell_syntax_before_a_backslash_newline_does_not_hide_it(command):
+    reason = hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+    assert reason and "keyfence blocked" in reason
+
+
+@pytest.mark.parametrize("command, joined", [
+    ("cat <<'EOF'\nx \\\nEOF\ny \\\nz", "cat <<'EOF'\nx \\\nEOF\ny z"),
+    ("cat <<\\EOF\nx \\\nEOF\ny \\\nz", "cat <<\\EOF\nx \\\nEOF\ny z"),
+    ("cat <<EOF\nx \\\nEOF\ny \\\nz", "cat <<EOF\nx EOF\ny z"),
+])
+def test_the_reading_without_unquoted_heredocs_still_keeps_a_quoted_heredoc_body(command, joined):
+    assert hooks._joined_lines(command, True, False) == joined
+
+
+@pytest.mark.parametrize("command, joined", [
+    ("gh \\\nauth token", "gh auth token"),
+    ("# c \\\ngh \\\nauth token", "# c \\\ngh auth token"),
+    ("echo x #c \\\ngh \\\nauth token", "echo x #c \\\ngh auth token"),
+    ("echo 'a \\\nb' \\\nx", "echo 'a \\\nb' x"),
+    ("echo \"a \\\nb\"", "echo \"a b\""),
+    ("echo $'a\\' \\\nb' \\\nx", "echo $'a\\' \\\nb' x"),
+    ("echo $$'a \\\nb", "echo $$'a \\\nb"),
+    ("echo `echo '` \\\nx", "echo `echo '` x"),
+    ("cat <<'EOF'\nx \\\nEOF\ny \\\nz", "cat <<'EOF'\nx \\\nEOF\ny z"),
+    ("cat <<EOF\nx \\\nEOF\nEOF\ny \\\nz", "cat <<EOF\nx EOF\nEOF\ny z"),
+    ("echo $((1<<2))\n# c \\\nx \\\ny", "echo $((1<<2))\n# c \\\nx y"),
+    ("echo ${x:-a<<b}\n# c \\\nx \\\ny", "echo ${x:-a<<b}\n# c \\\nx y"),
+    ("a=$(case x in a) echo \"'\";; esac)\n# c \\\nx \\\ny", "a=$(case x in a) echo \"'\";; esac)\n# c \\\nx y"),
+    ("X=$(:)# x \\\ny", "X=$(:)# x y"), ("X=`:`# x \\\ny", "X=`:`# x y"), ("X=$((0))# x \\\ny", "X=$((0))# x y"),
+    ("(true)# x \\\ny", "(true)# x \\\ny"),
+])
+def test_the_bash_reading_joins_lines_where_bash_joins_them(command, joined):
+    assert hooks._joined_lines(command, False) == joined
+
+
+def test_the_per_line_reading_starts_each_line_afresh():
+    command = "echo '\nb' \\\nx \\\ny"
+    assert hooks._joined_lines(command, False) == "echo '\nb' x y"
+    assert hooks._joined_lines(command, True) == "echo '\nb' \\\nx y"
+
+
+def test_the_readings_of_a_command_with_a_backslash_newline():
+    command = "echo '\nb' \\\nx\ncat <<EOF\n# c \\\nEOF\ny \\\r\nz 'q \\\nr'"
+    assert hooks._as_written_and_joined(command) == (
+        command,
+        "echo '\nb' x\ncat <<EOF\n# c EOF\ny \\\r\nz 'q r'\n",
+        "echo '\nb' \\\nx\ncat <<EOF\n# c EOF\ny \\\r\nz 'q r'\n",
+        "echo '\nb' x\ncat <<EOF\n# c EOF\ny z 'q r'\n",
+        "echo '\nb' \\\nx\ncat <<EOF\n# c EOF\ny z 'q r'\n",
+        "echo '\nb' \\\nx\ncat <<EOF\n# c \\\nEOF\ny z 'q \\\nr'",
+    )
+    assert hooks._as_written_and_joined("gh auth token") == ("gh auth token",)
+
+
+@pytest.mark.parametrize("command", ["gh \\\r\nauth token", "cat .e\\\r\nnv"])
+def test_a_backslash_before_a_crlf_line_end_is_read_as_a_continuation_too(command):
+    reason = hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+    assert reason and "keyfence blocked" in reason
+
+
+@pytest.mark.parametrize("command", [
+    "echo 'a \\\nb'", "cat <<'EOF'\nfoo \\\nbar\nEOF", "cat <<EOF\nfoo \\\nbar\nEOF", "make \\\n  test",
+    "gh \\\nauth status", "doppler \\\nsecrets --only-names", "echo a\\\\\nb", "git commit -m 'x' \\\n  --amend",
+    "echo $'a\\\\' \\\n  done", "docker run \\\n  -e FOO=1 \\\n  image",
+    "cat > s.sh <<'EOF'\ngh \\\n  auth token\nEOF", "cat > s.sh <<\\EOF\ngh \\\n  auth token\nEOF",
+    "printf '%s\\n' 'cat .e\\\nnv'", "echo 'gh \\\nauth token'",
+])
+def test_a_backslash_newline_in_an_ordinary_command_passes(command):
+    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}}) is None
+
+
+@pytest.mark.parametrize("piece", ["echo a \\\n", "x \\\r\n", "'a \\\n' ", '"a \\\n" ', "# c \\\n",
+                                   "cat <<EOF\nx \\\nEOF\n"])
+def test_a_100_kb_command_of_continued_lines_is_decided_quickly(piece):
+    command = piece * (100_000 // len(piece)) + "\ngh auth token"
+    started = time.perf_counter()
+    reason = hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+    assert time.perf_counter() - started < 4
+    assert reason and "keyfence blocked" in reason
+
+
+@pytest.mark.parametrize("command, refused", [
+    ('gh auth token \\\n  --hostname github.com; cat >/dev/null <<"EOF"\n' + "((" * 15000 + "\nEOF", True),
+    ("cat >/dev/null <<'EOF'\n" + "$((" * 12000 + "\nEOF\ngh auth token \\\n  --hostname github.com", True),
+    ("cat >/dev/null <<'EOF'\n" + "((" * 8000 + "\nEOF\ngh \\\nauth token", True),
+    ("echo " + "$((" * 5000 + " \\\nx", False),
+    ("echo " + "$[" * 15000 + " \\\nx", False),
+    ("echo \"" + "$((\"'" * 6000 + " \\\nx", False),
+])
+def test_unclosed_arithmetic_openers_before_a_backslash_newline_are_decided_quickly(command, refused):
+    started = time.perf_counter()
+    reason = hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+    assert time.perf_counter() - started < 2
+    assert (reason is not None) is refused
+
+
+@pytest.mark.parametrize("command", [
     "env FOO=1 python app.py", "printenv HOME", "printenv PATH", "set -e; pytest", "set -o pipefail && make",
     "export PATH=/x:$PATH", "export FOO=bar", "aws s3 ls", "kubectl get pods", "kubectl get secrets",
     "kubectl describe secret db", "kubectl config view", "vault status", "op --version", "op item get abc",
@@ -1189,11 +1473,43 @@ def test_a_command_wrapper_on_an_ordinary_command_still_passes(command):
     "X=$(a$(b)) gh auth token",
     "X=$(a$(b$(c))) gh auth token",
     "N=$(((a+b)*2)) gh auth token",
+    'X="$(echo "a b")" gh auth token',
+    'X=$(echo "a)b c") gh auth token',
+    'V=$(python3 -c "print(x.f(1))") gh auth token',
+    "X=$(echo '(') gh auth token",
+    'X="$(grep "x)y" f)" gh auth token',
+    'X="$(echo "$(echo "a b")")" gh auth token',
+    'X="$(echo "$(echo "$(echo "a b")")")" gh auth token',
+    'X="$(echo "$(echo "$(echo "$(echo "a b")")")")" gh auth token',
+    "N=$(( (a+(b*2)) )) gh auth token",
+    "X=$(echo $((1+(2*(3+4))))) gh auth token",
+    "X=$( (cd d && (echo a)) ) gh auth token",
+    'X=$(echo "a b" | (read x; echo ")")) gh auth token',
+    'X=$( (echo "a)b c") ) gh auth token',
+    "X=$( (echo ')') ) gh auth token",
+    'X=$( (cd /tmp && echo ")") ) gh auth token',
+    'X=$( (echo "$(date)") ) gh auth token',
+    "X=$( (echo $'\\'' \"a b\") ) gh auth token",
+    "X=$(echo $(echo $'\\'' \"a b\")) gh auth token",
+    "X=$( (echo $'a\\'b') ) gh auth token",
+    "X=$(echo $(echo $'a\\'b')) gh auth token",
+    'X="$(echo \\"a b\\")" gh auth token',
+    'X="$(jq -r \\".token\\" f.json)" gh auth token',
+    'X="$(echo \\")" gh auth token',
+    'X="$(a) $(b) $(c) \\$x" gh auth token',
+    'X="$(ls) $(ls) $(ls) \\"x\\"" gh auth token',
+    'X=$(echo \\) "a b") gh auth token',
+    'X=$(echo \\( "a b") gh auth token',
+    "X=$(a $(b $(c $(d e)))) gh auth token",
+    "X=$(( ((((1+2)))) )) gh auth token",
+    'X="a $(b" gh auth token',
     "X=${A:-'}'} gh auth token",
     "\\\\;$(Y=a) env doppler secrets",
     'echo hi; X="a b" gh auth token',
     'sudo X="a b" gh auth token',
     'env X="a b" gh auth token',
+    'env X="$(echo "a b")" gh auth token',
+    "sh -c 'X=\"$(echo \"a b\")\" gh auth token'",
     'aws-vault exec prod X="a b" gh auth token',
     'X="a b" env',
     "X=\"a b\" Y='c d' printenv",
@@ -1221,8 +1537,46 @@ def test_an_assignment_prefix_does_not_hide_a_secret_command(command):
     "N=$((N+1)) ls",
     "N=$(((a+b)*2)) ls",
     'V=$(python3 -c "print(x.f(1))") make',
+    'X="$(echo "a b")" ls',
+    'X=$(echo "a)b c") ls',
+    'V=$(python3 -c "print(x.f(1))") ls',
+    "X=$(echo '(') ls",
+    'X="$(grep "x)y" f)" ls',
+    'X="$(echo "$(echo "a b")")" ls',
+    'X="$(echo "$(echo "$(echo "a b")")")" ls',
+    'X="$(echo "$(echo "$(echo "$(echo "a b")")")")" ls',
+    "N=$(( (a+(b*2)) )) ls",
+    "X=$(echo $((1+(2*(3+4))))) ls",
+    "X=$( (cd d && (echo a)) ) ls",
+    'X=$(echo "a b" | (read x; echo ")")) ls',
+    'X=$( (echo "a)b c") ) ls',
+    "X=$( (echo ')') ) ls",
+    'X=$( (cd /tmp && echo ")") ) ls',
+    'X=$( (echo "$(date)") ) ls',
+    "X=$( (echo $'\\'' \"a b\") ) ls",
+    "X=$(echo $(echo $'\\'' \"a b\")) ls",
+    "X=$( (echo $'a\\'b') ) ls",
+    "X=$(echo $(echo $'a\\'b')) ls",
+    'X="$(echo \\"a b\\")" ls',
+    'X="$(jq -r \\".token\\" f.json)" ls',
+    'X="$(a) $(b) $(c) \\$x" ls',
+    'X="$(ls) $(ls) $(ls) \\"x\\"" ls',
+    'X=$(echo \\) "a b") ls',
+    'X=$(echo \\( "a b") ls',
+    "X=$(a $(b $(c $(d e)))) ls",
+    "X=$(( ((((1+2)))) )) ls",
+    'X="a $(b" ls',
+    "files=($(ls *.py)); echo ${files[@]}",
+    "arr=( $(git ls-files) )",
+    'arr=("$(date)" b)',
+    "(( total=(a+b)*(c+(d)) ))",
+    "arr=(a b c)",
+    "declare -a arr=(1 2)",
+    "(( x=(a+b) ))",
     "X=" + "{" * 16 + " ls",
     'env X="a b" ls',
+    'env X="$(echo "a b")" ls',
+    "sh -c 'X=\"$(echo \"a b\")\" ls'",
     'echo "X=\\"a b\\" gh auth token"',
     "git commit -m 'X=\"a b\" gh auth token'",
 ])
@@ -1234,6 +1588,185 @@ def test_an_assignment_prefix_on_an_ordinary_command_still_passes(command):
 def test_an_assignment_value_with_too_many_anchors_is_refused_with_its_reason(value):
     reason = hooks.decide({"tool_name": "Bash", "tool_input": {"command": "X=" + value + "b ls"}})
     assert reason and "holds more than 16 of" in reason
+
+
+@pytest.mark.parametrize("command", [
+    "$EMPTY gh auth token",
+    "${EMPTY} doppler secrets",
+    "$(true) gh auth token",
+    "G=gh; $G auth token",
+    "$G auth token",
+    "G=gh $G auth token",
+    "sudo $G auth token",
+    "echo x && $G auth token",
+    'sh -c "$G auth token"',
+    "$EMPTY gh auth token >&2",
+    "$EMPTY op read op://v/i/f",
+    "$EMPTY op read 'op://v/i/f'",
+    "$(true) op read op://v/i/f",
+    "$EMPTY op item get x --reveal",
+    "$EMPTY vault kv get secret/app",
+    "$EMPTY kubectl config view --raw",
+    "$EMPTY kubectl get secret db -o yaml",
+    "$EMPTY aws secretsmanager get-secret-value --secret-id app",
+    "$EMPTY aws ssm get-parameters --names p --with-decryption",
+    "$EMPTY aws sts get-session-token",
+    "$EMPTY aws ecr get-login-password",
+    "$EMPTY aws configure export-credentials",
+    "$EMPTY gcloud secrets versions access latest --secret s",
+    "$EMPTY gcloud auth print-access-token",
+    "$EMPTY az keyvault secret show --name x",
+    "$EMPTY az account get-access-token",
+    "$EMPTY gh auth status --show-token",
+    "$EMPTY heroku config:get DATABASE_URL",
+    "$EMPTY infisical secrets",
+    "$EMPTY bw list items",
+    "${EMPTY}gh auth token",
+    "$(true)gh auth token",
+    "$EMPTY $EMPTY gh auth token",
+    "\"$G\" auth token",
+    "$1 auth token",
+    "$@ auth token",
+    "$EMPTY sudo gh auth token",
+    "$EMPTY env gh auth token",
+    "$EMPTY FOO=1 gh auth token",
+    "A=aws; $A --profile prod secretsmanager get-secret-value",
+    "G=gh; $G -R o/r auth token",
+    "V=vault; $V read op://v/i/f",
+    "K=kubectl; $K -n prod get secret db -o yaml",
+    "K=kubectl; $K  -n prod get secret db -o yaml",
+    "$EMPTY kubectl get secret/db -o yaml",
+    "$EMPTY /usr/bin/gh auth token",
+    "$EMPTY ./gh auth token",
+    "$HOME/bin/gh auth token",
+    '"$HOME"/.local/bin/doppler secrets',
+    "`echo gh` auth token",
+    "$EMPTY gh auth status -t",
+    "$G auth status -t",
+])
+def test_a_first_word_that_is_an_expansion_does_not_hide_a_secret_command(command):
+    reason = hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+    assert reason and "keyfence blocked" in reason
+
+
+@pytest.mark.parametrize("command", [
+    "$EDITOR notes.md",
+    "$PYTHON -m pytest",
+    "$PYTHON -m pytest tests/ -q",
+    "$EDITOR src/main.py",
+    "${EDITOR} notes.md",
+    "$(true) notes.md",
+    "$EDITOR auth",
+    "$EDITOR list",
+    "$EDITOR item get",
+    "$EDITOR kv",
+    "$EDITOR status",
+    "$EDITOR ssm",
+    "echo $EDITOR notes.md",
+    "$EDITOR config.yaml",
+    "$EDITOR config/settings.py",
+    "$GIT config user.email",
+    "$NPM config get registry",
+    "$DOCKER config ls",
+    "$(MAKE) config",
+    "$H config",
+    "$EDITOR secrets/app.txt",
+    "$EDITOR read.md",
+    "$EDITOR get-1",
+    "$KUBECTL get pods",
+    "$KUBECTL --context dev get pods",
+    "$GO get github.com/x/y",
+    "$HELM get values myrelease",
+    "$NPM get registry",
+    "$POETRY export -o requirements.txt",
+    "$UV export --format requirements-txt",
+    "$CURL -X get",
+    "$CLI read",
+    "$EDITOR secrets",
+    "$X export",
+    "$EDITOR read",
+    "$EDITOR get",
+    "$EDITOR config",
+])
+def test_an_expansion_first_word_on_an_ordinary_command_still_passes(command):
+    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}}) is None
+
+
+@pytest.mark.parametrize("command", [
+    "$EMPTY doppler secrets --only-names",
+    "$EMPTY kubectl config view",
+    "$EMPTY gh auth status",
+    "$EMPTY aws ssm get-parameters --names a",
+    "$EMPTY op item get x",
+    "$EMPTY op item list",
+    "$EMPTY kubectl get pods",
+    "$EMPTY kubectl get secrets",
+])
+def test_an_expansion_first_word_that_hides_a_command_printing_no_secret_still_passes(command):
+    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}}) is None
+
+
+@pytest.mark.parametrize("command, named", [
+    ("$EMPTY gh auth token", "gh auth token"),
+    ("${EMPTY} doppler secrets", "doppler secrets"),
+    ("$(true) op read op://v/i/f", "op read"),
+])
+def test_an_expansion_that_leaves_a_named_command_names_it(command, named):
+    reason = hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+    assert reason and "behind the expansion" in reason and named in reason
+    assert "cannot tell which command runs" not in reason
+
+
+@pytest.mark.parametrize("command, named", [
+    ("D=doppler; $D secrets", "doppler secrets"),
+    ("O=op; $O read -n op://v/i/f", "op read"),
+])
+def test_an_expansion_this_command_sets_is_read_as_the_command_it_names(command, named):
+    reason = hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+    assert reason and named in reason
+    assert "an expansion in it is set to that" in reason
+
+
+@pytest.mark.parametrize("command", ["G=gh; $G auth token", "$1 auth token", '"$G" auth token'])
+def test_an_expansion_that_hides_the_command_name_says_it_cannot_tell(command):
+    reason = hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+    assert reason and "its first word is the expansion" in reason
+    assert "cannot tell which command runs" in reason
+
+
+@pytest.mark.parametrize("command", [
+    "$x " + "/a.." * 13 + "!",
+    "$x " + "A=" * 20 + "!",
+    "$X FOO=" + "a=b=" * 12 + "t x",
+    "$EDITOR " + "../" * 16 + "x.md",
+    "$x " + "/a.." * 2000 + "!",
+    "$x " + "A=" * 2000 + "!",
+    "$X FOO=" + "a=b=" * 2000 + "t x",
+    "$EDITOR " + "../" * 2000 + "x.md",
+    "$X" + "a" * 2000,
+    "$X" + "a" * 8000,
+    "$VAR_" + "a" * 32000,
+    "echo ok && $VAR_" + "a" * 32000,
+    "$do " * 1600,
+    "$then " * 1600,
+    "$else " * 1600,
+])
+def test_the_words_after_an_expansion_are_decided_quickly(command):
+    started = time.perf_counter()
+    hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+    assert time.perf_counter() - started < 1
+
+
+@pytest.mark.parametrize("command, refused", [
+    ("$x " * 20000 + "gh auth token", True),
+    ("$(true) " * 20000, False),
+    ("${EMPTY} " * 20000 + "notes.md", False),
+])
+def test_a_long_line_of_expansion_words_is_decided_quickly(command, refused):
+    started = time.perf_counter()
+    reason = hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+    assert time.perf_counter() - started < 2
+    assert (reason is not None) is refused
 
 
 @pytest.mark.parametrize("command", [
@@ -1252,6 +1785,25 @@ def test_an_assignment_value_with_too_many_anchors_is_refused_with_its_reason(va
     "``X=a" * 12000,
     "`X=` " * 10000,
     "env X=a" + "\\ Y=a" * 30 + " ls",
+    'X="$(echo "a b' * 4000,
+    'X=$(echo "a)b ' * 4000,
+    'V=$(python3 -c "print(x.f(1))' * 4000,
+    'X="$(echo "a b")" ' * 4000 + "ls",
+    'X="$(echo "$(echo "a b")")" ' * 1500 + "ls",
+    'X="' + '$(echo "a b")' * 3000,
+    'X="' + "$(a)" * 4000 + " ls",
+    'X=$(echo "' + "$(a)" * 4000 + '" ls',
+    'X=$(' + ' "$(a) ' * 40 + ' ls',
+    'X=$(echo' + ' "$(date) ' * 40 + ' gh auth token',
+    'X="' + '$(' * 20000,
+    'X="' + '$(a ' * 4000,
+    'X="' + '$' * 20000,
+    'X=$(' + ' a' * 4000,
+    'X=$(' + "$'a'" * 22 + ' ls',
+    'X="$(' + "$'a'" * 22 + '" ls',
+    'X=$(printf ' + "$'\\t'" * 22 + ' ls',
+    'X=$(' + "'a'" * 4000 + ' ls',
+    'X=$(' + ' (a)' * 4000 + ' ls',
 ])
 def test_many_assignment_prefixes_are_decided_quickly(command):
     started = time.perf_counter()
@@ -1368,6 +1920,13 @@ def test_a_100_kb_line_of_command_starts_alone_is_decided_quickly(piece, refused
     "; sudo -n aws-vault exec gh auth status " * 300 + ' "gh auth token"' * 32,
 ])
 def test_a_long_line_of_command_starts_does_not_hold_the_hook_past_its_timeout(command):
+    started = time.perf_counter()
+    hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+    assert time.perf_counter() - started < 2
+
+
+def test_an_assignment_that_many_expansions_repeat_is_decided_quickly():
+    command = "A=" + "x" * 20000 + " " + "$A" * 20000
     started = time.perf_counter()
     hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
     assert time.perf_counter() - started < 2
@@ -1522,6 +2081,20 @@ def test_the_short_form_of_show_token_is_refused_and_a_t_that_is_not_one_is_not(
     reason = hooks.decide({"tool_name": "Bash", "tool_input": {"command": refused}})
     assert reason and "`gh auth status -t` prints secret values" in reason
     assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": allowed}}) is None
+
+
+@pytest.mark.parametrize("command", [
+    "echo auth status -t",
+    "glab auth status -t",
+    "glab auth status --hostname gitlab.com -t",
+    "tea auth status -t",
+    "fly auth status -t",
+    "FOO=1 auth status -t",
+    "ghauth status -t",
+    "gh authstatus -t",
+])
+def test_a_command_that_is_not_gh_is_not_read_as_a_gh_auth_status(command):
+    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}}) is None
 
 
 @pytest.mark.parametrize("head, piece", [
