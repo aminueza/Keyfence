@@ -1252,13 +1252,14 @@ _PLAIN_TEXT = {
 }
 
 
-def _joined_lines(command: str, per_line: bool, heredocs_read: bool = True) -> str:
+def _joined_lines(command: str, per_line: bool, unquoted_heredocs: bool = True) -> str:
     pieces = []
     start = index = 0
     length = len(command)
     stack: list = [0]
     cases = [0]
     heredocs: list[tuple[str, bool, bool]] = []
+    closes: dict[str, dict[int, int]] = {}
     word_goes_on = -1
     while index < length:
         context = stack[-1]
@@ -1301,7 +1302,7 @@ def _joined_lines(command: str, per_line: bool, heredocs_read: bool = True) -> s
                 continue
         if (command.startswith(("$((", "$["), index) or (
                 command.startswith("((", index) and context != '"' and before in _COMMAND_START_CHARS)) and (
-                (end := _arithmetic_end(command, index)) > 0):
+                (end := _arithmetic_end(command, index, closes)) > 0):
             index = end
             word_goes_on = end if char == "$" else -1
             continue
@@ -1351,7 +1352,8 @@ def _joined_lines(command: str, per_line: bool, heredocs_read: bool = True) -> s
             else:
                 stack[-1] -= 1
             index += 1
-        elif heredocs_read and char == "<" and before != "<" and (heredoc := _HEREDOC_START.match(command, index)):
+        elif char == "<" and before != "<" and (heredoc := _HEREDOC_START.match(command, index)) and (
+                unquoted_heredocs or heredoc.group(2) != _unquote(heredoc.group(2))):
             word = heredoc.group(2)
             heredocs.append((_unquote(word), heredoc.group(1) == "-", word != _unquote(word)))
             index = heredoc.end()
@@ -1361,36 +1363,58 @@ def _joined_lines(command: str, per_line: bool, heredocs_read: bool = True) -> s
     return "".join(pieces)
 
 
-def _arithmetic_end(command: str, index: int) -> int:
+def _arithmetic_end(command: str, index: int, closes: dict[str, dict[int, int]]) -> int:
     close = "]" if command.startswith("$[", index) else ")"
     index += 2 if close == "]" or command[index] == "(" else 3
-    opener = "[" if close == "]" else "("
-    depth = 0
+    found = _first_close(command, index, "[" if close == "]" else "(", close, closes.setdefault(close, {}))
+    if found < 0:
+        return -1
+    if close == "]":
+        return found + 1
+    return found + 2 if command.startswith(")", found + 1) else -1
+
+
+def _first_close(command: str, index: int, opener: str, close: str, known: dict[int, int]) -> int:
     length = len(command)
-    while index < length:
-        char = command[index]
-        if char == "\\":
-            index += 2
-        elif char == "'":
-            index = _quote_end(command, index + 1, False, False)
-        elif char == '"':
-            index += 1
-            while index < length and command[index] != '"':
-                index += 2 if command[index] == "\\" else 1
-            index += 1
-        elif char == opener:
-            depth += 1
-            index += 1
-        elif char == close and depth:
-            depth -= 1
-            index += 1
-        elif char == close:
-            if close == "]":
-                return index + 1
-            return index + 2 if command.startswith(")", index + 1) else -1
+    waiting: list[list[int]] = [[]]
+    while True:
+        if index >= length:
+            found = -1
+        elif index in known:
+            found = known[index]
+        elif command[index] == close:
+            found = index
         else:
-            index += 1
-    return -1
+            waiting[-1].append(index)
+            char = command[index]
+            if char == opener:
+                waiting.append([])
+                index += 1
+            else:
+                index = _arithmetic_token_end(command, index, char)
+            continue
+        while True:
+            for position in waiting.pop():
+                known[position] = found
+            if not waiting:
+                return found
+            if found >= 0:
+                index = found + 1
+                break
+
+
+def _arithmetic_token_end(command: str, index: int, char: str) -> int:
+    if char == "\\":
+        return index + 2
+    if char == "'":
+        return _quote_end(command, index + 1, False, False)
+    if char == '"':
+        index += 1
+        length = len(command)
+        while index < length and command[index] != '"':
+            index += 2 if command[index] == "\\" else 1
+        return index + 1
+    return index + 1
 
 
 def _quote_end(command: str, index: int, escapes: bool, per_line: bool) -> int:
@@ -1426,23 +1450,16 @@ def _joined_heredoc_bodies(command: str, index: int, heredocs: list[tuple[str, b
     return min(index, length)
 
 
-def _joined_everywhere(command: str) -> str:
-    return re.sub(r"\\(?:\r?\n|(.))", lambda m: m.group(0) if m.group(1) is not None else "", command, flags=re.S)
-
-
 def _as_written_and_joined(command: str) -> tuple[str, ...]:
     if not _CONTINUATION.search(command):
         return (command,)
     readings = [command]
     texts = [command, command.replace("\r\n", "\n")] if "\r\n" in command else [command]
     for text in texts:
-        for per_line, heredocs_read in ((False, True), (True, True), (True, False)):
-            joined = _joined_lines(text, per_line, heredocs_read)
+        for per_line, unquoted_heredocs in ((False, True), (True, True), (True, False)):
+            joined = _joined_lines(text, per_line, unquoted_heredocs)
             if joined not in readings:
                 readings.append(joined)
-    joined = _joined_everywhere(command)
-    if joined not in readings:
-        readings.append(joined)
     return tuple(readings)
 
 

@@ -1004,8 +1004,13 @@ def test_shell_syntax_before_a_backslash_newline_does_not_hide_it(command):
     assert reason and "keyfence blocked" in reason
 
 
-def test_the_reading_that_joins_every_backslash_newline_keeps_an_escaped_backslash():
-    assert hooks._joined_everywhere("a\\\nb\\\\\nc\\\r\nd'e\\\nf'") == "ab\\\\\ncd'ef'"
+@pytest.mark.parametrize("command, joined", [
+    ("cat <<'EOF'\nx \\\nEOF\ny \\\nz", "cat <<'EOF'\nx \\\nEOF\ny z"),
+    ("cat <<\\EOF\nx \\\nEOF\ny \\\nz", "cat <<\\EOF\nx \\\nEOF\ny z"),
+    ("cat <<EOF\nx \\\nEOF\ny \\\nz", "cat <<EOF\nx EOF\ny z"),
+])
+def test_the_reading_without_unquoted_heredocs_still_keeps_a_quoted_heredoc_body(command, joined):
+    assert hooks._joined_lines(command, True, False) == joined
 
 
 @pytest.mark.parametrize("command, joined", [
@@ -1044,7 +1049,6 @@ def test_the_readings_of_a_command_with_a_backslash_newline():
         "echo '\nb' x\ncat <<EOF\n# c EOF\ny z 'q r'\n",
         "echo '\nb' \\\nx\ncat <<EOF\n# c EOF\ny z 'q r'\n",
         "echo '\nb' \\\nx\ncat <<EOF\n# c \\\nEOF\ny z 'q \\\nr'",
-        "echo '\nb' x\ncat <<EOF\n# c EOF\ny z 'q r'",
     )
     assert hooks._as_written_and_joined("gh auth token") == ("gh auth token",)
 
@@ -1059,6 +1063,8 @@ def test_a_backslash_before_a_crlf_line_end_is_read_as_a_continuation_too(comman
     "echo 'a \\\nb'", "cat <<'EOF'\nfoo \\\nbar\nEOF", "cat <<EOF\nfoo \\\nbar\nEOF", "make \\\n  test",
     "gh \\\nauth status", "doppler \\\nsecrets --only-names", "echo a\\\\\nb", "git commit -m 'x' \\\n  --amend",
     "echo $'a\\\\' \\\n  done", "docker run \\\n  -e FOO=1 \\\n  image",
+    "cat > s.sh <<'EOF'\ngh \\\n  auth token\nEOF", "cat > s.sh <<\\EOF\ngh \\\n  auth token\nEOF",
+    "printf '%s\\n' 'cat .e\\\nnv'", "echo 'gh \\\nauth token'",
 ])
 def test_a_backslash_newline_in_an_ordinary_command_passes(command):
     assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}}) is None
@@ -1072,6 +1078,21 @@ def test_a_100_kb_command_of_continued_lines_is_decided_quickly(piece):
     reason = hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
     assert time.perf_counter() - started < 4
     assert reason and "keyfence blocked" in reason
+
+
+@pytest.mark.parametrize("command, refused", [
+    ('gh auth token \\\n  --hostname github.com; cat >/dev/null <<"EOF"\n' + "((" * 15000 + "\nEOF", True),
+    ("cat >/dev/null <<'EOF'\n" + "$((" * 12000 + "\nEOF\ngh auth token \\\n  --hostname github.com", True),
+    ("cat >/dev/null <<'EOF'\n" + "((" * 8000 + "\nEOF\ngh \\\nauth token", True),
+    ("echo " + "$((" * 5000 + " \\\nx", False),
+    ("echo " + "$[" * 15000 + " \\\nx", False),
+    ("echo \"" + "$((\"'" * 6000 + " \\\nx", False),
+])
+def test_unclosed_arithmetic_openers_before_a_backslash_newline_are_decided_quickly(command, refused):
+    started = time.perf_counter()
+    reason = hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+    assert time.perf_counter() - started < 2
+    assert (reason is not None) is refused
 
 
 @pytest.mark.parametrize("command", [
