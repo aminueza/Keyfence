@@ -8,4 +8,12 @@
   more than 16 of `{`, `${ }`, `( )`, a backtick, a redirect, a `$` or an
   escaped `;&|()<>` is refused with a reason instead of passing unread.
   The `&` of `&>` and `&>>` is no longer read as a command separator, so
-  `ls &>/dev/null env` stays allowed (issue #358).
+  `ls &>/dev/null env` stays allowed.
+  A redirect target that holds a backtick, a bare `{`, an escaped
+  operator or a `then`, `do` or `else` word is not read as a prefix, and
+  a redirect word read as a prefix is never also read as the value of a
+  wrapper option, so a long
+  run of redirects is decided in linear time. The `|` of `>|` is no
+  longer read as a pipe. `>&env`, `>&gh auth token` and `>|env` are
+  allowed now: bash writes to a file named by the word and runs nothing. The guard keeps to regex
+  features of Python 3.9 (issue #358).

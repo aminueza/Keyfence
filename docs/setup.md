@@ -291,7 +291,21 @@ shell reads it: quotes and backslashes inside it do not hide the glob
 with, so an escaped quote, a comment or a heredoc cannot hide a command.
 The pattern of `grep`, `rg`, `ag`, `ack` and `git grep` is not read as a
 path, but a glob that the command expands itself is (`--include`, `-g`,
-`--glob`, `-G` and the paths of `git grep`). A command with so many
+`--glob`, `-G` and the paths of `git grep`). A quoted argument of `echo`
+and `printf`, and the quoted script of `sed` and `awk` (also `gawk`, `mawk`
+and `nawk`), is text, because the shell does not expand a glob in quotes, so
+`sed -i "s/.e*//" f` and `echo '*.k*' >> .gitignore` are allowed, while
+`sed --expression='s/.e*//' f` is still read as a glob. That holds only for
+a line that cannot hand the text back to a shell: every
+command on it is one of those, or `cd`, `true`, `false` or `:`, or one of
+those after `sudo`, `nice`, `nohup` or `time`; it has no `$` outside single
+quotes and no backticks; `printf` gets no `-v` (bash runs a `$( )` in the
+subscript of the name); each `sed` script uses only the `s`, `d`, `p`, `P`
+and `=` commands (the `e` command and flag run a shell) and `sed` gets no
+`-f`; and each `awk` program has no `system`, `|` or `@`, and `awk` gets no
+`-f`, `-e`, `-E`, `-i`, `-l`, `-W` or `-D`, nor their long forms. Otherwise the
+text is read as a glob like any other word, and the strings inside an `awk`
+word with `system`, `|` or `@` are read as commands. A command with so many
 wildcards that checking them would take too long is refused. Commands that
 print secrets are refused as well:
 `env` and `printenv`, alone or followed only by options, and `env`
