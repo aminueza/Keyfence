@@ -51,8 +51,39 @@ _BRACKET_EXPANSION_CHAR_BUDGET = 1_000_000
 _BRACKET_TOTAL_LIMIT = 50000
 _LONG_OPTION = r"--[\w-]+(?:=\S*)?"
 _VALUE_ANCHOR_LIMIT = 16
+_VALUE_DEPTH = 3
+_PAREN_DEPTH = 4
 _PLAIN_RUN = r"(?:[^\s\"'\\;&|()<>`{$]+)?"
-_VALUE_PIECE = (r"\"(?:[^\"\\]|\\[\s\S])*\"|'[^']*'|\$\((?:[^()]|\([^()]*\))*\)|\$'(?:[^'\\]|\\[\s\S])*'"
+_SINGLE_QUOTED = r"'[^']*'"
+_ANSI_C_QUOTED = r"\$'(?:[^'\\]|\\[\s\S])*'"
+_DQ_PLAIN = r"[^\"\\$]|\\[\s\S]|\$(?!\()"
+_DQ_LITERAL = rf"\"(?:[^\"\\]|\\[\s\S])*\""
+_DQ_UNCLOSED_SUB = rf"\"(?:{_DQ_PLAIN})*\$\([^\"\\]*\""
+
+
+def _double_quoted(depth):
+    plain = _DQ_PLAIN
+    if depth:
+        plain += rf"|{_command_substitution(depth - 1)}"
+    return rf"\"(?:{plain})*\""
+
+
+def _command_substitution(depth):
+    body = (_parens(_PAREN_DEPTH) + "|" + _SINGLE_QUOTED + "|" + _ANSI_C_QUOTED + "|"
+            + _double_quoted(depth) + r"|\\[\s\S]|[^()$\"'\\]|\$(?!')")
+    return rf"\$\((?:{body})*\)"
+
+
+def _parens(depth):
+    body = (rf"{_ANSI_C_QUOTED}|{_SINGLE_QUOTED}|{_DQ_LITERAL}|\\[\s\S]"
+            rf"|[^()\"'\\$]|\$(?!')")
+    if depth:
+        body = _parens(depth - 1) + "|" + body
+    return rf"\((?:{body})*\)"
+
+
+_VALUE_PIECE = (rf"{_double_quoted(_VALUE_DEPTH)}|{_SINGLE_QUOTED}|{_ANSI_C_QUOTED}|"
+                rf"{_command_substitution(_VALUE_DEPTH)}|{_DQ_UNCLOSED_SUB}"
                 r"|\\[^;&|()<>`{]|\$(?![{'(])")
 _VALUE = rf"{_PLAIN_RUN}(?:(?=[\"'$\\])(?:{_VALUE_PIECE}){_PLAIN_RUN})*"
 _VALUE_ANCHOR = r"\$\{(?:[^{}]|\{[^{}]*\})*\}|\([^()]*\)|[`{$]|\\[;&|()<>`{]"
@@ -81,8 +112,10 @@ _EXPANSION_START = r"(?:^|[;&|(`{]|(?<!\$)\b(?:then|do|else)\b)" + _START_BODY
 _DECLARE = r"(?:declare|typeset)(?P<opts>(?:\s+-[A-Za-z]+)*)"
 _FUNCTION_OPTION = re.compile(r"[fF]")
 _DUMP_END = r"\s*(?:[\"']\s*)?(?:$|[;&|)>`])"
+_DUMP_NAME_ARG = r"(?:[ \t]+[A-Za-z_]\w*)*"
 _DUMP_COMMANDS = re.compile(
-    _START + r"(?:env|printenv|export(?:\s+-p)?|set|\"(?:env|printenv|set)\"|'(?:env|printenv|set)'|" + _DECLARE + r")" + _DUMP_END,
+    _START + r"(?:env|printenv|export(?:\s+-p)?|set|\"(?:env|printenv|set)\"|'(?:env|printenv|set)'|"
+    + _DECLARE + r"(?P<names>" + _DUMP_NAME_ARG + r"))(?=" + _DUMP_END + r")",
     re.MULTILINE)
 _SECRET_VAR = r"[A-Za-z_]*(?:SECRET|TOKEN|KEY|PASSWORD|PASSWD|CREDENTIAL)[A-Za-z_]*"
 _SECRET_VAR_REF = re.compile(r"\$\{?" + _SECRET_VAR + r"\b", re.IGNORECASE)
@@ -820,6 +853,16 @@ _SEARCH_DEPTH = 3
 _WRAPPER_WORDS = frozenset(("sudo", "doas", "env", "command", "builtin", "eval", "exec", "time",
                             "nice", "nohup", "xargs", "timeout", "stdbuf", "aws-vault", "sh",
                             "bash", "zsh", "dash", "ksh"))
+_TEXT_COMMANDS = frozenset(("echo", "printf", "sed", "awk", "gawk", "mawk", "nawk"))
+_HOLDING_HEADS = _TEXT_COMMANDS | frozenset(("cd", "true", "false", ":", "sudo", "nice", "nohup", "time"))
+_LITERAL_QUOTED = re.compile(r"(?:'[^']*'|\"[^\"\\$`]*\")+")
+_SED_ADDRESS = r"(?:\d+|\$|/(?:\\.|[^/\\\n])*/I?)"
+_PLAIN_SED = re.compile(
+    r"(?:[ \t\n]*(?:" + _SED_ADDRESS + r"(?:(?=[ \t]*,)[ \t]*,[ \t]*" + _SED_ADDRESS + r")?[ \t]*)?(?:![ \t]*)?"
+    r"(?:[dpP=]|s(?P<d>[^\s\\])(?:\\.|(?!(?P=d))[^\\\n])*(?P=d)(?:\\.|(?!(?P=d))[^\\\n])*(?P=d)[gpiImM0-9]*)"
+    r"[ \t]*(?:[;\n]|\Z))+")
+_AWK_RUNS = re.compile(r"system|\||@")
+_AWK_STRING = re.compile(r"\"((?:\\[\s\S]|[^\"\\])*)(?:\"|\\?\Z)")
 
 
 def _option_table(pattern: str, file: str, value: str) -> dict[str, str]:
@@ -916,8 +959,122 @@ class _SearchArgs:
         return None if kind == "pattern" else value
 
 
+class _Held:
+    def __init__(self):
+        self.words: list[str] = []
+        self.unsafe = False
+
+
+class _TextArgs:
+    def __init__(self, command: str, held: _Held):
+        self.command = "awk" if command.endswith("awk") else command
+        self.held = held
+        self.options_done = self.plain_args = command in ("echo", "printf")
+        self.script_seen = False
+        self.next_kind = ""
+
+    def holds(self, raw: str, text: str) -> bool:
+        literal = bool(_LITERAL_QUOTED.fullmatch(raw))
+        if self.command == "printf" and text.startswith("-v"):
+            self.held.unsafe = True
+        if self.command in ("echo", "printf"):
+            return literal
+        if self.next_kind:
+            kind, self.next_kind = self.next_kind, ""
+            return kind == "script" and self._script(text, literal)
+        if not self.options_done and text.startswith("-") and text != "-":
+            self._option(text)
+            return False
+        if self.script_seen:
+            return False
+        self.script_seen = True
+        return self._script(text, literal)
+
+    def _script(self, text: str, literal: bool) -> bool:
+        if self.command == "sed":
+            plain = not text or bool(_PLAIN_SED.fullmatch(text))
+        else:
+            plain = not _AWK_RUNS.search(text)
+        if not plain:
+            self.held.unsafe = True
+        return plain and literal and bool(text)
+
+    def _option(self, text: str) -> None:
+        if text == "--":
+            self.options_done = True
+            return
+        if self.command == "sed":
+            self._sed_option(text)
+        else:
+            self._awk_option(text)
+
+    def _sed_option(self, text: str) -> None:
+        name, equals, _ = text.partition("=")
+        if text.startswith("--"):
+            if name.startswith("--e"):
+                self._expect_script(equals)
+            elif name.startswith("--f"):
+                self.held.unsafe = True
+            elif name.startswith("--l") and not equals:
+                self.next_kind = "value"
+            return
+        letters = text[1:]
+        for at, letter in enumerate(letters, 1):
+            if letter == "f":
+                self.held.unsafe = True
+                return
+            if letter == "e":
+                self._expect_script(at < len(letters))
+                return
+            if letter in "il":
+                if letter == "l" and at == len(letters):
+                    self.next_kind = "value"
+                return
+
+    def _expect_script(self, attached: bool | str) -> None:
+        self.script_seen = True
+        if attached:
+            self.held.unsafe = True
+        else:
+            self.next_kind = "script"
+
+    def _awk_option(self, text: str) -> None:
+        name, equals, _ = text.partition("=")
+        if text.startswith("--"):
+            if any(option.startswith(name) for option in ("--file", "--source", "--include", "--exec", "--load", "--debug")):
+                self.held.unsafe = True
+            elif any(option.startswith(name) for option in ("--assign", "--field-separator")) and not equals:
+                self.next_kind = "value"
+            return
+        letters = text[1:]
+        for at, letter in enumerate(letters, 1):
+            if letter in "feEilWD":
+                self.held.unsafe = True
+                return
+            if letter in "vFdop":
+                if letter in "vF" and at == len(letters):
+                    self.next_kind = "value"
+                return
+
+
+def _single_quoted_out(match: re.Match) -> str:
+    return "" if match.group(2) is not None else match.group(0)
+
+
+def _check_word(text: str, bare_names: bool, found: list[str], budget: _Budget) -> None:
+    for part in _WORD_PARTS.split(text):
+        if not word_is_candidate(part, bare_names):
+            continue
+        word = part
+        for opener, closer, mark_open, mark_close in (("[:", ":]", "\x01", "\x02"),
+                                                     ("[=", "=]", "\x03", "\x04")):
+            word = word.replace(mark_open, opener).replace(mark_close, closer)
+        if _glob_names_sensitive(word, budget):
+            found.append(word)
+
+
 def _scan_heredoc_bodies(masked: str, position: int, heredocs: list[tuple[str, bool]], bare_names: bool,
-                         found: list[str], budget: _Budget) -> int:
+                         found: list[str], budget: _Budget, held: _Held) -> int:
     pending = heredocs[:]
     heredocs.clear()
     for delimiter, tabs in pending:
@@ -930,11 +1087,11 @@ def _scan_heredoc_bodies(masked: str, position: int, heredocs: list[tuple[str, b
             if (line.lstrip("\t") if tabs else line) == delimiter:
                 break
         body = masked[start:position]
-        _scan_for_globs(body, bare_names, found, budget, _SEARCH_DEPTH)
+        _scan_for_globs(body, bare_names, found, budget, _SEARCH_DEPTH, held)
         if any(quote in body for quote in "'\"\\"):
             for quote in "'\"\\":
                 body = body.replace(quote, " ")
-            _scan_for_globs(body, bare_names, found, budget, _SEARCH_DEPTH)
+            _scan_for_globs(body, bare_names, found, budget, _SEARCH_DEPTH, held)
     return min(position, len(masked))
 
 
@@ -944,15 +1101,22 @@ def globs_naming_sensitive(command: str, bare_names: bool = False) -> list[str]:
                                                  ("[=", "=]", "\x03", "\x04")):
         masked = masked.replace(opener, mark_open).replace(closer, mark_close)
     found: list[str] = []
-    _scan_for_globs(masked, bare_names, found, _Budget(), 0)
+    held = _Held()
+    budget = _Budget()
+    _scan_for_globs(masked, bare_names, found, budget, 0, held)
+    if held.unsafe:
+        for text in held.words:
+            _check_word(text, bare_names, found, budget)
     return found
 
 
-def _scan_for_globs(masked: str, bare_names: bool, found: list[str], budget: _Budget, depth: int) -> None:
+def _scan_for_globs(masked: str, bare_names: bool, found: list[str], budget: _Budget, depth: int,
+                    held: _Held) -> None:
     at_start = True
     git_next = False
     redirect = ""
     search: _SearchArgs | None = None
+    text_args: _TextArgs | None = None
     heredocs: list[tuple[str, bool]] = []
     position = 0
     while position < len(masked):
@@ -960,9 +1124,11 @@ def _scan_for_globs(masked: str, bare_names: bool, found: list[str], budget: _Bu
         position = token.end()
         kind = token.lastgroup
         if kind == "cut":
-            at_start, git_next, redirect, search = True, False, "", None
+            if token.group() == "`":
+                held.unsafe = True
+            at_start, git_next, redirect, search, text_args = True, False, "", None, None
             if token.group() == "\n" and heredocs:
-                position = _scan_heredoc_bodies(masked, position, heredocs, bare_names, found, budget)
+                position = _scan_heredoc_bodies(masked, position, heredocs, bare_names, found, budget, held)
             continue
         if kind == "redirect":
             redirect = token.group().lstrip("0123456789")
@@ -971,8 +1137,10 @@ def _scan_for_globs(masked: str, bare_names: bool, found: list[str], budget: _Bu
             continue
         raw = token.group()
         text = _unquote(raw)
+        if "$" in raw and "$" in _QUOTE_PIECE.sub(_single_quoted_out, raw):
+            held.unsafe = True
         if depth < _SEARCH_DEPTH and '"' in raw and ("$(" in raw or "`" in raw):
-            _scan_for_globs(raw.replace('"', " "), bare_names, found, budget, depth + 1)
+            _scan_for_globs(raw.replace('"', " "), bare_names, found, budget, depth + 1, held)
         if redirect:
             if redirect == "<<" and depth < _SEARCH_DEPTH:
                 delimiter = text
@@ -980,6 +1148,13 @@ def _scan_for_globs(masked: str, bare_names: bool, found: list[str], budget: _Bu
             redirect = ""
         elif bare_names:
             pass
+        elif text_args:
+            if (raw[0] in "'\"-" or not text_args.plain_args) and text_args.holds(raw, text):
+                held.words.append(text)
+                continue
+            if text_args.command == "awk" and depth < _SEARCH_DEPTH and _AWK_RUNS.search(text):
+                for literal in _AWK_STRING.findall(text):
+                    _scan_for_globs(literal, bare_names, found, budget, depth + 1, held)
         elif search:
             checked = search.word_to_check(raw, text)
             if checked is None:
@@ -992,6 +1167,8 @@ def _scan_for_globs(masked: str, bare_names: bool, found: list[str], budget: _Bu
                 continue
         elif at_start:
             low = text.lower()
+            if text != "$" and not _ASSIGNMENT.match(text) and low not in _HOLDING_HEADS:
+                held.unsafe = True
             if low == "git":
                 git_next, at_start = True, False
                 continue
@@ -1001,9 +1178,13 @@ def _scan_for_globs(masked: str, bare_names: bool, found: list[str], budget: _Bu
             if low in _SEARCH_OPTIONS and low != "git":
                 search = _SearchArgs(low)
                 continue
+            if low in _TEXT_COMMANDS:
+                at_start = False
+                text_args = _TextArgs(low, held)
+                continue
         for part in _WORD_PARTS.split(text):
             if depth < _SEARCH_DEPTH and len(part) > 2 and part.startswith("-") and not part.startswith("--"):
-                _scan_for_globs(part[2:], bare_names, found, budget, depth + 1)
+                _scan_for_globs(part[2:], bare_names, found, budget, depth + 1, held)
             if not word_is_candidate(part, bare_names):
                 continue
             word = part
@@ -1282,7 +1463,8 @@ def _secret_command(command: str, lines: list[int], ends: list[int]):
 
 def refusal_for_command(command: str) -> str | None:
     dump = [m for m in _DUMP_COMMANDS.finditer(command)
-            if not _FUNCTION_OPTION.search(m.group("opts") or "")]
+            if not _FUNCTION_OPTION.search(m.group("opts") or "")
+            and (not m.group("names") or not m.group("opts") or "p" in m.group("opts"))]
     ends = [m.end() for m in _SEGMENT_END.finditer(command)]
     if (dump or _PROC_ENVIRON.search(command) or _prints_a_named_variable(command, ends)
             or ("env" in command and _OPTION_DUMPS.search(command))):

@@ -88,6 +88,41 @@ def test_paths_in_command_reports_the_word_and_the_name_without_the_glob():
     assert hooks.paths_in_command("cat .env") == [".env"]
 
 
+@pytest.mark.parametrize("command", [
+    "declare -p X",
+    "declare -p X Y",
+    "typeset -p X",
+    "declare -px X",
+    "typeset -px X",
+    "declare X",
+    "typeset X",
+    "declare -f my_func; env",
+    "typeset -f fn | printenv",
+    "declare -x X; set",
+    "declare -f; env",
+])
+def test_a_named_parameter_dump_is_refused(command):
+    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+
+
+@pytest.mark.parametrize("command", [
+    "declare -f",
+    "declare -F",
+    "declare -fx",
+    "declare -f my_func",
+    "typeset -f",
+    "declare -x X=1",
+    "export X=1",
+    "declare -x X",
+    "declare -a arr",
+    "declare -A map",
+    "declare -i n",
+    "typeset -r CONST",
+])
+def test_a_function_listing_or_an_assignment_stays_allowed(command):
+    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}}) is None
+
+
 def test_a_glob_that_stands_in_for_a_character_of_the_name_is_refused():
     assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": "cat ~/.aws/credential?"}})
 
@@ -326,6 +361,124 @@ def test_a_quote_that_the_shell_does_not_pair_does_not_hide_a_command(command):
 
 def test_a_long_heredoc_run_is_decided():
     assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": "cat <<A\n" + "cat <<A\n" * 3000}}) is None
+
+
+@pytest.mark.parametrize("command", [
+    'sed -i "s/.e*//" f',
+    "echo '*.k*' >> .gitignore",
+    "printf '%s\\n' '.e*' > patterns.txt",
+    "awk '/id_*/' log.txt",
+    "sed -n '/id_*/p' log.txt",
+    "sed -e 's/a/b/g' -e '/.e*/d' f",
+    "sed -i 's|id_*|x|g; 3,$d' f",
+    "sed -n -e '/id_*/p' -e '$=' f",
+    "sed --expression '/.e*/d' f",
+    "gawk -F, -v n=2 '/id_*/ { print $n }' f",
+    "awk -- '/.e*/' f",
+    "sed -l 70 -n '/id_*/p' f",
+    "sed --line-length 70 '/.e*/d' f",
+    "awk --assign n=2 '/id_*/ { print $n }' f",
+    "printf '%s\\n' '.e*' '*.k*' >> .gitignore && true",
+    "echo '.e*'",
+    "cd x && echo '*.k*' >> .gitignore",
+    "sudo sed -i 's/.e*//' f",
+    "FOO=1 awk -F: '$1 ~ /id_*/ { print $2 }' f",
+    "awk '/.e*/' f > out.txt",
+])
+def test_a_quoted_text_word_of_a_text_command_is_not_read_as_a_file_glob(command):
+    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}}) is None
+
+
+@pytest.mark.parametrize("command", [
+    "cat $(echo '.e*')",
+    "cat `printf '.e*'`",
+    "cat \"$(echo '.e*')\"",
+    "cat $(true; echo '.e*')",
+    "echo 'cat .e*' | sh",
+    "printf 'cat .e*' | bash",
+    "sed '1e cat .e*' f",
+    "sed 's/^/cat .e*/e' f",
+    "sed -e 's/a/b/' -e '1e cat .e*' f",
+    "sed 's/x/cat .e*/' f | sh",
+    "eval echo '.e*'",
+    "echo 'cat .e*' > p; sh p",
+    "echo 'cat .e*' > p && . p",
+    "source <(echo 'cat .e*')",
+    "python3 <(echo 'cat .e*')",
+    "printf 'cat .e*' > >(python3 x.py)",
+    "( echo 'cat .e*' ) | python3 x.py",
+    "eval $(:) awk 1 '.e*'",
+    "eval `:` awk 1 '.e*'",
+    "sed -e 's/.*/cat .e*/' -e e f",
+    "sed -e 's/$/ .e*/' -e 's/^/cat /e' f",
+    "sed -ne 's/.*/cat .e*/' -e e f",
+    "sed -f script.sed 's/.e*//' f",
+    "sed --e 's/.*/cat .e*/' --e e f",
+    "sed --expr='s/.*/cat .e*/' f",
+    "sed -n --f p 's/.e*//' f",
+    "echo 'cat .e*' > p; awk -bf p",
+    "echo 'cat .e*' > p; gawk --fi p",
+    "echo 'cat .e*' > p; gawk -l p 1",
+    "echo 'cat .e*' > p; awk -W exec p",
+    "printf 'break 1\\nrun\\neval system(\"cat %s\")\\n' '.e*' | gawk -D 'BEGIN{x=1}'",
+    "printf 'break 1\\nrun\\neval system(\"cat %s\")\\n' '.e*' > p; gawk -Dp 'BEGIN{x=1}'",
+    "printf 'break 1\\nrun\\neval system(\"cat %s\")\\n' '.e*' > p; gawk --debug=p 'BEGIN{x=1}'",
+    "echo 'cat .e*' > p; sed e p",
+    "awk -v 'c=cat .e*' 'BEGIN{system(c)}'",
+    "awk '{system(c)}' 'c=cat .e*' /etc/hostname",
+    "awk -f prog.awk '.e*'",
+    "gawk 'BEGIN{f=\"sys\" \"tem\"; @f(\"cat .e*\")}'",
+    "echo 'cat .e*' > p; awk '{system($0)}' p",
+    "printf '%s\\n' '.e*' > p; cat $(cat p)",
+    "printf '%s\\n' '.e*' > p; read x < p; cat $x",
+    "echo 'cat .e*' > p; /bin/sh p",
+    "echo 'cat .e*' > p; $SHELL p",
+    "echo 'cat .e*' > p; s\\h p",
+    "echo 'cat .e*' > p; 's'h p",
+    "echo 'cat .e*' > p; if :; then . p; fi",
+    "echo 'cat .e*' > p; command . p",
+    "echo 'cat .e*' > p; chmod +x p; ./p",
+    "echo 'cat .e*' > p; ash p",
+    "echo 'x' &> >(cat .e*)",
+    "echo 'cat .e*' > p && git -c core.hooksPath=. status",
+    "printf -v x '.e*'; cat $x",
+    "printf -v x '.e*'; sed -n p $x",
+    "echo 'cat .e*' > p; printf -v 'a[$(sh p)]' x",
+    "echo 'cat .e*' > p; printf '-va[$(sh p)]' x",
+    "printf -v x '.e*'; echo \"$(sed -n p ${x})\"",
+    "awk 'BEGIN{system(\"cat .e*\")}'",
+    "awk 'BEGIN { print \"cat .e*\" | \"sh\" }'",
+    "echo .e*",
+    "sed 's/a/b/' .e*",
+])
+def test_a_text_word_on_a_line_that_could_run_it_is_read_as_a_glob(command):
+    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+
+
+@pytest.mark.parametrize("command", [
+    "sed '" + " " * 100000 + "x' f",
+    "sed '" + " ;" * 50000 + "x' f",
+    "awk '" + "\"x\" " * 20000 + "system'",
+    "awk '|\"" + "\\\"" * 50000 + "'",
+])
+def test_a_long_text_command_is_decided_quickly(command):
+    started = time.perf_counter()
+    reason = hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+    assert time.perf_counter() - started < 2
+    assert reason is None
+
+
+@pytest.mark.parametrize("command, refused", [
+    ("awk 'system" + '"\\' * 10000 + "' f", False),
+    ("awk 'system" + '"\\' * 20000 + "' f", False),
+    ("cat .en?; awk '|" + '"\\' * 50000 + "'", True),
+    ("awk '|\"" + '\\"' * 8000 + "\\\nx'", False),
+])
+def test_an_awk_string_that_ends_in_a_backslash_is_decided_quickly(command, refused):
+    started = time.perf_counter()
+    reason = hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+    assert time.perf_counter() - started < 2
+    assert bool(reason) is refused
 
 
 def test_a_path_after_a_search_pattern_is_still_read_as_a_glob():
@@ -1168,11 +1321,43 @@ def test_a_command_wrapper_on_an_ordinary_command_still_passes(command):
     "X=$(a$(b)) gh auth token",
     "X=$(a$(b$(c))) gh auth token",
     "N=$(((a+b)*2)) gh auth token",
+    'X="$(echo "a b")" gh auth token',
+    'X=$(echo "a)b c") gh auth token',
+    'V=$(python3 -c "print(x.f(1))") gh auth token',
+    "X=$(echo '(') gh auth token",
+    'X="$(grep "x)y" f)" gh auth token',
+    'X="$(echo "$(echo "a b")")" gh auth token',
+    'X="$(echo "$(echo "$(echo "a b")")")" gh auth token',
+    'X="$(echo "$(echo "$(echo "$(echo "a b")")")")" gh auth token',
+    "N=$(( (a+(b*2)) )) gh auth token",
+    "X=$(echo $((1+(2*(3+4))))) gh auth token",
+    "X=$( (cd d && (echo a)) ) gh auth token",
+    'X=$(echo "a b" | (read x; echo ")")) gh auth token',
+    'X=$( (echo "a)b c") ) gh auth token',
+    "X=$( (echo ')') ) gh auth token",
+    'X=$( (cd /tmp && echo ")") ) gh auth token',
+    'X=$( (echo "$(date)") ) gh auth token',
+    "X=$( (echo $'\\'' \"a b\") ) gh auth token",
+    "X=$(echo $(echo $'\\'' \"a b\")) gh auth token",
+    "X=$( (echo $'a\\'b') ) gh auth token",
+    "X=$(echo $(echo $'a\\'b')) gh auth token",
+    'X="$(echo \\"a b\\")" gh auth token',
+    'X="$(jq -r \\".token\\" f.json)" gh auth token',
+    'X="$(echo \\")" gh auth token',
+    'X="$(a) $(b) $(c) \\$x" gh auth token',
+    'X="$(ls) $(ls) $(ls) \\"x\\"" gh auth token',
+    'X=$(echo \\) "a b") gh auth token',
+    'X=$(echo \\( "a b") gh auth token',
+    "X=$(a $(b $(c $(d e)))) gh auth token",
+    "X=$(( ((((1+2)))) )) gh auth token",
+    'X="a $(b" gh auth token',
     "X=${A:-'}'} gh auth token",
     "\\\\;$(Y=a) env doppler secrets",
     'echo hi; X="a b" gh auth token',
     'sudo X="a b" gh auth token',
     'env X="a b" gh auth token',
+    'env X="$(echo "a b")" gh auth token',
+    "sh -c 'X=\"$(echo \"a b\")\" gh auth token'",
     'aws-vault exec prod X="a b" gh auth token',
     'X="a b" env',
     "X=\"a b\" Y='c d' printenv",
@@ -1200,8 +1385,46 @@ def test_an_assignment_prefix_does_not_hide_a_secret_command(command):
     "N=$((N+1)) ls",
     "N=$(((a+b)*2)) ls",
     'V=$(python3 -c "print(x.f(1))") make',
+    'X="$(echo "a b")" ls',
+    'X=$(echo "a)b c") ls',
+    'V=$(python3 -c "print(x.f(1))") ls',
+    "X=$(echo '(') ls",
+    'X="$(grep "x)y" f)" ls',
+    'X="$(echo "$(echo "a b")")" ls',
+    'X="$(echo "$(echo "$(echo "a b")")")" ls',
+    'X="$(echo "$(echo "$(echo "$(echo "a b")")")")" ls',
+    "N=$(( (a+(b*2)) )) ls",
+    "X=$(echo $((1+(2*(3+4))))) ls",
+    "X=$( (cd d && (echo a)) ) ls",
+    'X=$(echo "a b" | (read x; echo ")")) ls',
+    'X=$( (echo "a)b c") ) ls',
+    "X=$( (echo ')') ) ls",
+    'X=$( (cd /tmp && echo ")") ) ls',
+    'X=$( (echo "$(date)") ) ls',
+    "X=$( (echo $'\\'' \"a b\") ) ls",
+    "X=$(echo $(echo $'\\'' \"a b\")) ls",
+    "X=$( (echo $'a\\'b') ) ls",
+    "X=$(echo $(echo $'a\\'b')) ls",
+    'X="$(echo \\"a b\\")" ls',
+    'X="$(jq -r \\".token\\" f.json)" ls',
+    'X="$(a) $(b) $(c) \\$x" ls',
+    'X="$(ls) $(ls) $(ls) \\"x\\"" ls',
+    'X=$(echo \\) "a b") ls',
+    'X=$(echo \\( "a b") ls',
+    "X=$(a $(b $(c $(d e)))) ls",
+    "X=$(( ((((1+2)))) )) ls",
+    'X="a $(b" ls',
+    "files=($(ls *.py)); echo ${files[@]}",
+    "arr=( $(git ls-files) )",
+    'arr=("$(date)" b)',
+    "(( total=(a+b)*(c+(d)) ))",
+    "arr=(a b c)",
+    "declare -a arr=(1 2)",
+    "(( x=(a+b) ))",
     "X=" + "{" * 16 + " ls",
     'env X="a b" ls',
+    'env X="$(echo "a b")" ls',
+    "sh -c 'X=\"$(echo \"a b\")\" ls'",
     'echo "X=\\"a b\\" gh auth token"',
     "git commit -m 'X=\"a b\" gh auth token'",
 ])
@@ -1410,6 +1633,25 @@ def test_a_long_line_of_expansion_words_is_decided_quickly(command, refused):
     "``X=a" * 12000,
     "`X=` " * 10000,
     "env X=a" + "\\ Y=a" * 30 + " ls",
+    'X="$(echo "a b' * 4000,
+    'X=$(echo "a)b ' * 4000,
+    'V=$(python3 -c "print(x.f(1))' * 4000,
+    'X="$(echo "a b")" ' * 4000 + "ls",
+    'X="$(echo "$(echo "a b")")" ' * 1500 + "ls",
+    'X="' + '$(echo "a b")' * 3000,
+    'X="' + "$(a)" * 4000 + " ls",
+    'X=$(echo "' + "$(a)" * 4000 + '" ls',
+    'X=$(' + ' "$(a) ' * 40 + ' ls',
+    'X=$(echo' + ' "$(date) ' * 40 + ' gh auth token',
+    'X="' + '$(' * 20000,
+    'X="' + '$(a ' * 4000,
+    'X="' + '$' * 20000,
+    'X=$(' + ' a' * 4000,
+    'X=$(' + "$'a'" * 22 + ' ls',
+    'X="$(' + "$'a'" * 22 + '" ls',
+    'X=$(printf ' + "$'\\t'" * 22 + ' ls',
+    'X=$(' + "'a'" * 4000 + ' ls',
+    'X=$(' + ' (a)' * 4000 + ' ls',
 ])
 def test_many_assignment_prefixes_are_decided_quickly(command):
     started = time.perf_counter()
