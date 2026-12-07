@@ -2451,7 +2451,40 @@ def test_a_wrapper_option_repeated_many_times_is_read_quickly(unit, head):
         assert bool(reason) is refused, unit
 
 
-_GCLOUD_BODY = "gcloud" + (" -" + "x" * 500 + " beta") * 31
+_WRAPPERS_WITH_OPTIONS_AFTER_AN_OPTION = [
+    "sudo -n env -u X ", "xargs -0 -n stdbuf -o L ", "sudo -n X=$(a) ", "sudo -n timeout 5 ", "sudo -n doas -u x ",
+    "sudo -n env -i ", "sudo -n env A=1 ", "sudo -n nice -n 5 ", "sudo -n aws-vault exec p -- ", 'sudo -n X="a b" ',
+    "sudo -n env -u X timeout 5 doas -u x ", "sudo -n command -p ", "sudo -n eval -x ", "sudo -n sh -c env -u X ",
+    "sudo -n bash -x -c env -u X ", "sudo -n aws-vault exec -- ", "sudo -n aws-vault exec --x ",
+    "sudo -n timeout -k 5 ", "sudo -n stdbuf --output L ", "sudo -n env --unset X ", "sudo -n env -u X 2>&1 ",
+    ">a -n X=$(a) ", "exec -a n env -i ", "time -p doas -u x ", "sudo -u x timeout -s 9 ",
+    "sudo -E env -u X stdbuf -o L ", "nice -n 5 env -u X ", "sudo -n X=$(a) env -u X ", "xargs -I x env -u X ",
+]
+
+
+@pytest.mark.parametrize("unit", _WRAPPERS_WITH_OPTIONS_AFTER_AN_OPTION)
+@pytest.mark.parametrize(("count", "budget"), [(40, 2), (4000, 4)])
+def test_a_wrapper_with_options_after_a_wrapper_option_is_read_quickly(unit, count, budget):
+    for tail, refused in (("ls", False), ("gh auth token", True)):
+        command = unit * count + tail
+        started = time.perf_counter()
+        reason = hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+        assert time.perf_counter() - started < budget, unit
+        assert bool(reason) is refused, unit
+
+
+@pytest.mark.parametrize("command", [
+    "sudo -n env -u X gh auth token", "xargs -0 -n stdbuf -o L gh auth token", "sudo -n X=$(a) gh auth token",
+    "sudo -n env -S \"gh auth token\"", "sudo -n sh -c 'gh auth token'", "sudo -n X=\"a b\" gh auth token",
+    "sudo -n env -u gh auth token", "sudo -n env -n 5 gh auth token", "sudo -n env -x.y gh auth token",
+    "sudo -n env -u X", "sudo -n env -i", ">a -n env -u X", "sudo -n aws-vault exec -- gh auth token",
+    "sudo -n timeout -k 5 gh auth token", "sudo -n command -p gh auth token", "sudo -n doas -u x env",
+])
+def test_a_wrapper_with_options_after_a_wrapper_option_is_still_refused(command):
+    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+
+
+_GCLOUD_BODY ="gcloud" + (" -" + "x" * 500 + " beta") * 31
 
 
 @pytest.mark.parametrize("command, refused", [
@@ -2636,6 +2669,16 @@ def _same_match(found, expected):
     "env >a gh auth token", "env -u X 2>&1 env", "timeout 5 2>&1 env", "doas >a env", "stdbuf >b -oL env",
     "sudo >a env", "X=1 >a env", "a >| b; env", "a >|b env", "a >&b env", "a &>b env", ">`a` env", ">a\\; env",
     ">{ env", ">do env", ">a{ env", ">\nenv", "aws-vault exec p >a env", "> >a env", "<<<>a env", ">&>a env",
+    "sudo -n env -u X sudo -n env -u X env", "sudo -n env -S 'gh auth token'", "sudo -n env -u X", "sudo -n env -u X\nenv",
+    "sudo -n env -u X  -- env", "sudo -n env -u X --\nenv", "sudo -n env -u sudo -n x env", "sudo -n env -u X 2>&1 env",
+    "sudo -n env >a -u X env", "sudo -n env -u X 2>/tmp/do env", "sudo -n X=$(a) env", "sudo -n X=\"a b\" env",
+    "sudo -n X=`a` env", "sudo -n X=do env", "sudo -n X=$(a b) env", "xargs -0 -n stdbuf -o L env",
+    "sudo -n timeout -k 5 env", "sudo -n timeout -- -i env", "nice -n 5 \n -n timeout -- -i \n -u gh auth token",
+    "sudo -n doas -u x env", "sudo -n stdbuf --output L env", "sudo -n env --unset X env", "sudo -n env --unsetx env",
+    "sudo -n command -p env", "sudo -n command\n", "sudo -n command\nenv", "xargs -I  commandX=\"a b\" env",
+    "sudo -n eval -x env", "sudo -n sh -c env -u X env", "sudo -n bash -x -c 'env'", "sudo -n aws-vault exec -- env",
+    "sudo -E aws-vault exec --region doppler secrets -- vault kv get x", ">a -n X=$(a) env", ">a -n env -u X env",
+    "SUDO -N ENV -U X ENV", "sudo -n env -u X\tenv",
 ])
 def test_the_chain_scan_finds_what_the_rule_finds(command):
     chains = hooks._Chains(command, scan=True)
@@ -3075,6 +3118,15 @@ def test_a_redirect_pattern_is_compiled_only_for_a_command_that_can_use_it(comma
     assert json.loads(_in_a_fresh_interpreter(script)) == compiled
 
 
+def test_a_rule_pattern_is_compiled_only_when_a_command_uses_the_rule():
+    script = (
+        "from keyfence import hooks;"
+        "hooks.decide({'tool_name': 'Bash', 'tool_input': {'command': 'ls -la'}});"
+        "print(hooks._READING._plain_regex is None, hooks._SECRET_COMMANDS._plain_regex is None)"
+    )
+    assert _in_a_fresh_interpreter(script).split() == ["True", "False"]
+
+
 @pytest.mark.parametrize("command", [
     "ls -la", "gh auth token", "env 2>&1 -u A gh auth token", "timeout 5 2>&1 printenv", "2>&1 doppler secrets",
     "doas >a stdbuf >b -oL gh auth token", "echo $GITHUB_TOKEN > a", "x=1; >a{ env",
@@ -3087,9 +3139,9 @@ def test_the_lazily_chosen_patterns_decide_as_the_full_patterns(command, monkeyp
         for regex in (value if isinstance(value, tuple) else (value,)):
             if isinstance(regex, hooks._RedirectAware):
                 monkeypatch.setattr(regex, "_compiled", {})
-                monkeypatch.setattr(regex, "_last", (None, regex._plain))
-                monkeypatch.setattr(regex, "_plain", re.compile(regex._build(hooks._START, hooks._EXPANSION_START),
-                                                                regex._flags))
+                monkeypatch.setattr(regex, "_last", (None, None))
+                monkeypatch.setattr(regex, "_plain_regex", re.compile(
+                    regex._build(hooks._START, hooks._EXPANSION_START), regex._flags))
     assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}}) == expected
 
 

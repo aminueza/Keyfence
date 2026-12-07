@@ -102,8 +102,8 @@ _REDIRECT_TARGET_SCAN = (r"(?:[^\s`;&|(\\\"'$]|(?<=>)\||&(?=>)|(?<=>)&(?!>)|\\[^
 _REDIRECT_TARGET_GUARD = rf"(?![{{])(?!{_REDIRECT_TARGET_SCAN}(?:`|\\[;&|()<>`{{]|(?<!\$)\{{|\b(?:then|do|else)\b))"
 
 
-def _redirect_body(name):
-    group = f"kf_redirect_{name}"
+def _redirect_body(name, tag=""):
+    group = f"kf_redirect_{name}{tag}"
     return rf"{_REDIRECT_HEAD}{_REDIRECT_TARGET_GUARD}(?=(?P<{group}>{_ANCHORED_VALUE}))(?P={group})"
 
 
@@ -111,8 +111,9 @@ _AWS_VAULT_WORDS = 16
 _PREFIX_WORD = (r"(?:sudo|xargs|nohup|time|nice|exec|env|timeout|doas|stdbuf|command|builtin|eval"
                 r"|(?:ba|da|k|z)?sh|aws-vault|[A-Za-z_]\w*=\S*)")
 _WRAPPER_PATH = r"(?:(?:/[\w.-]+)*/)?"
-_WRAPPER_WORD = (r"(?:sudo|xargs|nohup|time|nice|exec)\s|(?:command|builtin|eval|env|doas|stdbuf|aws-vault\s+exec"
-                 r"|[A-Za-z_]\w*=[^\s\"'\\;&|()<>`{$]*)\s+[^-\s]|timeout\s+[^-\s\d]|" + _REDIRECT_HEAD + _REDIRECT_TARGET_GUARD)
+_WRAPPER_WORD_PLAIN = (r"(?:sudo|xargs|nohup|time|nice|exec)\s|(?:command|builtin|eval|env|doas|stdbuf|aws-vault\s+exec"
+                       r"|[A-Za-z_]\w*=[^\s\"'\\;&|()<>`{$]*)\s+[^-\s]|timeout\s+[^-\s\d]")
+_WRAPPER_WORD = _WRAPPER_WORD_PLAIN + "|" + _REDIRECT_HEAD + _REDIRECT_TARGET_GUARD
 _WRAPPER_VALUE = rf"{_WRAPPER_WORD}|(?:ba|da|k|z)?sh\s+-\w*c\s+(?:{_WRAPPER_WORD})"
 _VALUE_END = r"(?:(?=\s+-)|(?!\s+-)(?<![;&|(`{])(?<!\bthen)(?<!\bdo)(?<!\belse))"
 
@@ -144,10 +145,64 @@ def _runner_prefixes(body):
             rf"|\s+{_LONG_OPTION}|\s+-\w+|\s+{body('stdbuf')})*))(?P=kf_stdbuf)")
 
 
+_BLANKS = r"[^\S\n]+"
+_COVER_SPECIAL = r"\s\"'\\;&|()<>`{$"
+_COVER_LEAD = (rf"(?=\s+(?!{_WRAPPER_WORD_PLAIN}|{_SHELL}\s+-\w*c\s+(?:{_WRAPPER_WORD_PLAIN}|[\d{{<>&]))"
+               rf"\S+(?!\S){_VALUE_END})")
+_COVER_WORD = rf"(?!{_PREFIX_WORD}(?!\S))[^-{_COVER_SPECIAL}][^{_COVER_SPECIAL}]*(?!\S)(?<!\bthen)(?<!\bdo)(?<!\belse)"
+_COVER_TAKEN = rf"{_BLANKS}(?:-\S+(?!\S)|{_COVER_WORD})"
+_COVER_REDIRECT = rf"{_BLANKS}\d*{_REDIRECT_OPERATOR}[\w./-]+(?!\S)"
+_COVER_END = rf"(?:(?={_BLANKS}--{_BLANKS}(?!\s))|(?!\s+--(?!\S))){_BLANKS}(?!\s)"
+_COVER_ASSIGNMENT_PIECE = (r"[^\s\"'\\;&|()<>`{$]|'[^\s']*'|\"[^\s\"\\$`]*\"|\$\([^\s()\"'`$\\]*\)|\$\{[^\s{}]*\}"
+                           r"|\$(?![{'(])|[`{]|\([^\s()]*\)")
+
+
+def _cover_runner(word, short, longs="", long_guard="", short_guard="", flag="", items=(), stops="", end=""):
+    taking = rf"-[{short}](?=\s+\S)"
+    found = []
+    if longs:
+        taking = rf"(?:{taking}|--(?:{longs})(?=\s\S))"
+        found.append(rf"--(?:{longs})(?:=\S+|(?![=\s]\S))")
+        long_guard += rf"(?!{longs})"
+    found = [taking + _COVER_TAKEN, *found, rf"--{long_guard}[\w-]+(?:=\S*)?(?!\S)",
+             rf"-{short_guard}(?![{short}]\s+\S)\w+(?!\S){flag}", *items]
+    return (rf"{word}(?:{_BLANKS}(?:{'|'.join(found)})|{_COVER_REDIRECT})*"
+            rf"(?!\s+(?:-(?!-(?!\S)){stops}|[\d{{<>&])){end}{_COVER_END}")
+
+
+_COVERED = _COVER_LEAD + r"\s+(?:" + "|".join((
+    _cover_runner("env", "uC", "unset|chdir", r"(?!split-string\b)", r"(?!S\b)",
+                  end=rf"(?!(?:\s+--)?{_ENV_SPLIT})"),
+    _cover_runner("timeout", "s", "signal|kill-after", items=(r"--(?=\s)",), stops=r"|\d|--(?=\s)",
+                  flag=rf"(?:{_BLANKS}(?=\d+(?:\.\d+)?[smhd]?(?![<>\S])){_COVER_WORD})?"),
+    _cover_runner("doas", "aCu"),
+    _cover_runner("stdbuf", "oie", "input|output|error"),
+    rf"command(?!\S)(?![^\S\n]*\n)(?:(?!\s+-p\s)|(?={_BLANKS}-p{_BLANKS}(?!\s)))",
+    rf"(?:builtin|eval)(?={_BLANKS}-)",
+    rf"{_SHELL}(?:{_BLANKS}-\S+)*{_BLANKS}(?=[^-\s\"'])",
+    rf"aws-vault{_BLANKS}exec(?![^\S\n]*\n)(?:{_BLANKS}-\S+(?!\S)(?:{_BLANKS}{_COVER_WORD})?)*"
+    rf"(?!{_BLANKS}(?!--[^\S\n])(?!{_PREFIX_WORD}(?![\w-])|{_REDIRECT_HEAD})\S+{_BLANKS})",
+    rf"[A-Za-z_]\w*=(?:{_COVER_ASSIGNMENT_PIECE})*(?!\S){_BLANKS}(?!\s)",
+)) + ")"
+
+
+def _redirect_unit(body, tag="", covered=True):
+    redirect = body("prefix", tag)
+    if redirect == "(?!)":
+        return ""
+    value = rf"(?:{_REDIRECT_OPTION_VALUE}|(?!{_COVERED}))" if covered else rf"(?:{_REDIRECT_OPTION_VALUE})?"
+    return rf"|{redirect}{_BLANKS}(?:-\S+{value}{_BLANKS})*"
+
+
+def _last_unit(body):
+    return (rf"{_WRAPPER_COMMAND}(?:{_WRAPPER_OPTION}(?:{_WRAPPER_OPTION_VALUE})?)*{_BLANKS}"
+            + _redirect_unit(body, "_last", False))
+
+
 def _prefix_unit(body):
     timeout, doas, stdbuf = _runner_prefixes(body)
     return (
-        rf"{_WRAPPER_COMMAND}(?:{_WRAPPER_OPTION}(?:{_WRAPPER_OPTION_VALUE})?)*[^\S\n]+"
+        rf"{_WRAPPER_COMMAND}(?:{_WRAPPER_OPTION}(?:{_WRAPPER_OPTION_VALUE}|(?!{_COVERED})))*[^\S\n]+"
         rf"|(?:command(?:\s+-p)?|builtin|eval)\s+|"
         rf"{_SHELL}\s+(?:{_SHELL_OPTION})*{_SHELL_COMMAND}[\"']?|{_ASSIGNMENT_PREFIX}\s+"
         rf"|{_env_prefix(body)}(?:\s+--)?(?:\s+|{_ENV_SPLIT})"
@@ -155,12 +210,12 @@ def _prefix_unit(body):
         rf"|{doas}(?:\s+--)?\s+"
         rf"|{stdbuf}(?:\s+--)?\s+"
         rf"|{_AWS_VAULT_EXEC}(?:{_AWS_VAULT_WORD}){{0,{_AWS_VAULT_WORDS}}}"
-        rf"(?:--[^\S\n]+)?|{body('prefix')}[^\S\n]+(?:-\S+(?:{_REDIRECT_OPTION_VALUE})?[^\S\n]+)*")
+        rf"(?:--[^\S\n]+)?" + _redirect_unit(body))
 
 
 def _redirects_for(names):
-    def body(name):
-        return _redirect_body(name) if name in names else "(?!)"
+    def body(name, tag=""):
+        return _redirect_body(name, tag) if name in names else "(?!)"
     return body
 
 
@@ -169,7 +224,7 @@ _ANCHOR_WORD = r"\b(?:then|do|else)\b"
 
 
 def _starts(body):
-    start_body = r"[^\S\n]*" + _WRAPPER_PATH + rf"(?:{_prefix_unit(body)})*" + _HEAD_PATH
+    start_body = r"[^\S\n]*" + _WRAPPER_PATH + rf"(?:{_prefix_unit(body)})*(?:{_last_unit(body)})?" + _HEAD_PATH
     separators = r"(?:^|[;(`{]|" + _PIPE_SEPARATOR + "|" + _AMPERSAND_SEPARATOR + "|"
     return (separators + _ANCHOR_WORD + ")" + start_body,
             separators + r"(?<!\$)" + _ANCHOR_WORD + ")" + start_body)
@@ -185,10 +240,16 @@ class _RedirectAware:
         self._build = build
         self._flags = flags
         self._needs = needs
-        self._plain = re.compile(build(*_PLAIN_STARTS), flags)
+        self._plain_regex = None
         self._compiled = {}
-        self._last = (None, self._plain)
+        self._last = (None, None)
         self._head = None
+
+    @property
+    def _plain(self) -> re.Pattern:
+        if self._plain_regex is None:
+            self._plain_regex = re.compile(self._build(*_PLAIN_STARTS), self._flags)
+        return self._plain_regex
 
     def names(self, text) -> frozenset:
         if ("<" in text or ">" in text) and (self._needs is None or self._needs(text)):
