@@ -51,8 +51,39 @@ _BRACKET_EXPANSION_CHAR_BUDGET = 1_000_000
 _BRACKET_TOTAL_LIMIT = 50000
 _LONG_OPTION = r"--[\w-]+(?:=\S*)?"
 _VALUE_ANCHOR_LIMIT = 16
+_VALUE_DEPTH = 3
+_PAREN_DEPTH = 4
 _PLAIN_RUN = r"(?:[^\s\"'\\;&|()<>`{$]+)?"
-_VALUE_PIECE = (r"\"(?:[^\"\\]|\\[\s\S])*\"|'[^']*'|\$\((?:[^()]|\([^()]*\))*\)|\$'(?:[^'\\]|\\[\s\S])*'"
+_SINGLE_QUOTED = r"'[^']*'"
+_ANSI_C_QUOTED = r"\$'(?:[^'\\]|\\[\s\S])*'"
+_DQ_PLAIN = r"[^\"\\$]|\\[\s\S]|\$(?!\()"
+_DQ_LITERAL = rf"\"(?:[^\"\\]|\\[\s\S])*\""
+_DQ_UNCLOSED_SUB = rf"\"(?:{_DQ_PLAIN})*\$\([^\"\\]*\""
+
+
+def _double_quoted(depth):
+    plain = _DQ_PLAIN
+    if depth:
+        plain += rf"|{_command_substitution(depth - 1)}"
+    return rf"\"(?:{plain})*\""
+
+
+def _command_substitution(depth):
+    body = (_parens(_PAREN_DEPTH) + "|" + _SINGLE_QUOTED + "|" + _ANSI_C_QUOTED + "|"
+            + _double_quoted(depth) + r"|\\[\s\S]|[^()$\"'\\]|\$(?!')")
+    return rf"\$\((?:{body})*\)"
+
+
+def _parens(depth):
+    body = (rf"{_ANSI_C_QUOTED}|{_SINGLE_QUOTED}|{_DQ_LITERAL}|\\[\s\S]"
+            rf"|[^()\"'\\$]|\$(?!')")
+    if depth:
+        body = _parens(depth - 1) + "|" + body
+    return rf"\((?:{body})*\)"
+
+
+_VALUE_PIECE = (rf"{_double_quoted(_VALUE_DEPTH)}|{_SINGLE_QUOTED}|{_ANSI_C_QUOTED}|"
+                rf"{_command_substitution(_VALUE_DEPTH)}|{_DQ_UNCLOSED_SUB}"
                 r"|\\[^;&|()<>`{]|\$(?![{'(])")
 _VALUE = rf"{_PLAIN_RUN}(?:(?=[\"'$\\])(?:{_VALUE_PIECE}){_PLAIN_RUN})*"
 _VALUE_ANCHOR = r"\$\{(?:[^{}]|\{[^{}]*\})*\}|\([^()]*\)|[`{$]|\\[;&|()<>`{]"
