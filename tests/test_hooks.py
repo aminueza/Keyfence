@@ -1571,6 +1571,185 @@ def test_an_assignment_value_with_too_many_anchors_is_refused_with_its_reason(va
 
 
 @pytest.mark.parametrize("command", [
+    "$EMPTY gh auth token",
+    "${EMPTY} doppler secrets",
+    "$(true) gh auth token",
+    "G=gh; $G auth token",
+    "$G auth token",
+    "G=gh $G auth token",
+    "sudo $G auth token",
+    "echo x && $G auth token",
+    'sh -c "$G auth token"',
+    "$EMPTY gh auth token >&2",
+    "$EMPTY op read op://v/i/f",
+    "$EMPTY op read 'op://v/i/f'",
+    "$(true) op read op://v/i/f",
+    "$EMPTY op item get x --reveal",
+    "$EMPTY vault kv get secret/app",
+    "$EMPTY kubectl config view --raw",
+    "$EMPTY kubectl get secret db -o yaml",
+    "$EMPTY aws secretsmanager get-secret-value --secret-id app",
+    "$EMPTY aws ssm get-parameters --names p --with-decryption",
+    "$EMPTY aws sts get-session-token",
+    "$EMPTY aws ecr get-login-password",
+    "$EMPTY aws configure export-credentials",
+    "$EMPTY gcloud secrets versions access latest --secret s",
+    "$EMPTY gcloud auth print-access-token",
+    "$EMPTY az keyvault secret show --name x",
+    "$EMPTY az account get-access-token",
+    "$EMPTY gh auth status --show-token",
+    "$EMPTY heroku config:get DATABASE_URL",
+    "$EMPTY infisical secrets",
+    "$EMPTY bw list items",
+    "${EMPTY}gh auth token",
+    "$(true)gh auth token",
+    "$EMPTY $EMPTY gh auth token",
+    "\"$G\" auth token",
+    "$1 auth token",
+    "$@ auth token",
+    "$EMPTY sudo gh auth token",
+    "$EMPTY env gh auth token",
+    "$EMPTY FOO=1 gh auth token",
+    "A=aws; $A --profile prod secretsmanager get-secret-value",
+    "G=gh; $G -R o/r auth token",
+    "V=vault; $V read op://v/i/f",
+    "K=kubectl; $K -n prod get secret db -o yaml",
+    "K=kubectl; $K  -n prod get secret db -o yaml",
+    "$EMPTY kubectl get secret/db -o yaml",
+    "$EMPTY /usr/bin/gh auth token",
+    "$EMPTY ./gh auth token",
+    "$HOME/bin/gh auth token",
+    '"$HOME"/.local/bin/doppler secrets',
+    "`echo gh` auth token",
+    "$EMPTY gh auth status -t",
+    "$G auth status -t",
+])
+def test_a_first_word_that_is_an_expansion_does_not_hide_a_secret_command(command):
+    reason = hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+    assert reason and "keyfence blocked" in reason
+
+
+@pytest.mark.parametrize("command", [
+    "$EDITOR notes.md",
+    "$PYTHON -m pytest",
+    "$PYTHON -m pytest tests/ -q",
+    "$EDITOR src/main.py",
+    "${EDITOR} notes.md",
+    "$(true) notes.md",
+    "$EDITOR auth",
+    "$EDITOR list",
+    "$EDITOR item get",
+    "$EDITOR kv",
+    "$EDITOR status",
+    "$EDITOR ssm",
+    "echo $EDITOR notes.md",
+    "$EDITOR config.yaml",
+    "$EDITOR config/settings.py",
+    "$GIT config user.email",
+    "$NPM config get registry",
+    "$DOCKER config ls",
+    "$(MAKE) config",
+    "$H config",
+    "$EDITOR secrets/app.txt",
+    "$EDITOR read.md",
+    "$EDITOR get-1",
+    "$KUBECTL get pods",
+    "$KUBECTL --context dev get pods",
+    "$GO get github.com/x/y",
+    "$HELM get values myrelease",
+    "$NPM get registry",
+    "$POETRY export -o requirements.txt",
+    "$UV export --format requirements-txt",
+    "$CURL -X get",
+    "$CLI read",
+    "$EDITOR secrets",
+    "$X export",
+    "$EDITOR read",
+    "$EDITOR get",
+    "$EDITOR config",
+])
+def test_an_expansion_first_word_on_an_ordinary_command_still_passes(command):
+    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}}) is None
+
+
+@pytest.mark.parametrize("command", [
+    "$EMPTY doppler secrets --only-names",
+    "$EMPTY kubectl config view",
+    "$EMPTY gh auth status",
+    "$EMPTY aws ssm get-parameters --names a",
+    "$EMPTY op item get x",
+    "$EMPTY op item list",
+    "$EMPTY kubectl get pods",
+    "$EMPTY kubectl get secrets",
+])
+def test_an_expansion_first_word_that_hides_a_command_printing_no_secret_still_passes(command):
+    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}}) is None
+
+
+@pytest.mark.parametrize("command, named", [
+    ("$EMPTY gh auth token", "gh auth token"),
+    ("${EMPTY} doppler secrets", "doppler secrets"),
+    ("$(true) op read op://v/i/f", "op read"),
+])
+def test_an_expansion_that_leaves_a_named_command_names_it(command, named):
+    reason = hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+    assert reason and "behind the expansion" in reason and named in reason
+    assert "cannot tell which command runs" not in reason
+
+
+@pytest.mark.parametrize("command, named", [
+    ("D=doppler; $D secrets", "doppler secrets"),
+    ("O=op; $O read -n op://v/i/f", "op read"),
+])
+def test_an_expansion_this_command_sets_is_read_as_the_command_it_names(command, named):
+    reason = hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+    assert reason and named in reason
+    assert "an expansion in it is set to that" in reason
+
+
+@pytest.mark.parametrize("command", ["G=gh; $G auth token", "$1 auth token", '"$G" auth token'])
+def test_an_expansion_that_hides_the_command_name_says_it_cannot_tell(command):
+    reason = hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+    assert reason and "its first word is the expansion" in reason
+    assert "cannot tell which command runs" in reason
+
+
+@pytest.mark.parametrize("command", [
+    "$x " + "/a.." * 13 + "!",
+    "$x " + "A=" * 20 + "!",
+    "$X FOO=" + "a=b=" * 12 + "t x",
+    "$EDITOR " + "../" * 16 + "x.md",
+    "$x " + "/a.." * 2000 + "!",
+    "$x " + "A=" * 2000 + "!",
+    "$X FOO=" + "a=b=" * 2000 + "t x",
+    "$EDITOR " + "../" * 2000 + "x.md",
+    "$X" + "a" * 2000,
+    "$X" + "a" * 8000,
+    "$VAR_" + "a" * 32000,
+    "echo ok && $VAR_" + "a" * 32000,
+    "$do " * 1600,
+    "$then " * 1600,
+    "$else " * 1600,
+])
+def test_the_words_after_an_expansion_are_decided_quickly(command):
+    started = time.perf_counter()
+    hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+    assert time.perf_counter() - started < 1
+
+
+@pytest.mark.parametrize("command, refused", [
+    ("$x " * 20000 + "gh auth token", True),
+    ("$(true) " * 20000, False),
+    ("${EMPTY} " * 20000 + "notes.md", False),
+])
+def test_a_long_line_of_expansion_words_is_decided_quickly(command, refused):
+    started = time.perf_counter()
+    reason = hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+    assert time.perf_counter() - started < 2
+    assert (reason is not None) is refused
+
+
+@pytest.mark.parametrize("command", [
     'X="a ' * 20000,
     "X='a " * 20000,
     'X="a b" ' * 10000 + "ls",
@@ -1726,6 +1905,13 @@ def test_a_long_line_of_command_starts_does_not_hold_the_hook_past_its_timeout(c
     assert time.perf_counter() - started < 2
 
 
+def test_an_assignment_that_many_expansions_repeat_is_decided_quickly():
+    command = "A=" + "x" * 20000 + " " + "$A" * 20000
+    started = time.perf_counter()
+    hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+    assert time.perf_counter() - started < 2
+
+
 @pytest.mark.parametrize("command", [
     "echo x" + "\n" * 4000 + "y",
     "echo x" + "\n " * 4000 + "y",
@@ -1875,6 +2061,20 @@ def test_the_short_form_of_show_token_is_refused_and_a_t_that_is_not_one_is_not(
     reason = hooks.decide({"tool_name": "Bash", "tool_input": {"command": refused}})
     assert reason and "`gh auth status -t` prints secret values" in reason
     assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": allowed}}) is None
+
+
+@pytest.mark.parametrize("command", [
+    "echo auth status -t",
+    "glab auth status -t",
+    "glab auth status --hostname gitlab.com -t",
+    "tea auth status -t",
+    "fly auth status -t",
+    "FOO=1 auth status -t",
+    "ghauth status -t",
+    "gh authstatus -t",
+])
+def test_a_command_that_is_not_gh_is_not_read_as_a_gh_auth_status(command):
+    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}}) is None
 
 
 @pytest.mark.parametrize("head, piece", [
