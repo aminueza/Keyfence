@@ -1374,7 +1374,10 @@ def _scan_for_globs(masked: str, bare_names: bool, found: list[str], budget: _Bu
             if low == "git" and not wrapped_by_path:
                 git_next, at_start = True, False
                 continue
-            if text == "$" or _ASSIGNMENT.match(text):
+            if _ASSIGNMENT.match(text):
+                _check_glob_word(text[_ASSIGNMENT.match(text).end():], bare_names, found, budget, depth, held)
+                continue
+            if text == "$":
                 continue
             if low in _SEARCH_OPTIONS and low != "git" and not wrapped_by_path:
                 search = _SearchArgs(low)
@@ -1409,6 +1412,21 @@ def _scan_for_globs(masked: str, bare_names: bool, found: list[str], budget: _Bu
             if _glob_names_sensitive(word, budget):
                 found.append(word)
     _rescan_script(script, bare_names, found, budget, depth, held)
+
+
+def _check_glob_word(text: str, bare_names: bool, found: list[str], budget: _Budget, depth: int,
+                     held: _Held) -> None:
+    for part in _WORD_PARTS.split(text):
+        if depth < _SEARCH_DEPTH and len(part) > 2 and part.startswith("-") and not part.startswith("--"):
+            _scan_for_globs(part[2:], bare_names, found, budget, depth + 1, held)
+        if not word_is_candidate(part, bare_names):
+            continue
+        word = part
+        for opener, closer, mark_open, mark_close in (("[:", ":]", "\x01", "\x02"),
+                                                     ("[=", "=]", "\x03", "\x04")):
+            word = word.replace(mark_open, opener).replace(mark_close, closer)
+        if _glob_names_sensitive(word, budget):
+            found.append(word)
 
 
 def word_is_candidate(word: str, bare_names: bool) -> bool:
