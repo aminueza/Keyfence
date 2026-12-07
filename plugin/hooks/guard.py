@@ -41,7 +41,9 @@ ORDINARY_NAMES = (
 SAFE_ENV_NAMES = tuple(name for name in SAFE_NAMES if name.startswith(".env"))
 FILE_TOOLS = {"read", "edit", "write", "multiedit", "notebookedit"}
 GREP_TOOLS = {"grep"}
-SHELL_TOOLS = {"bash", "powershell"}
+_JOINERS = {"bash": ("\\",), "powershell": ("\\", "`")}
+SHELL_TOOLS = frozenset(_JOINERS)
+_ARITHMETIC_JOINERS = frozenset({"\\"})
 PATH_KEYS = ("file_path", "notebook_path", "path")
 _WORD_SEPARATORS = re.compile(r"""[\s;&|()`<>"'=,:]+""")
 _URL_WITH_SCHEME = re.compile(r"""(?<![A-Za-z0-9+.-])(?:https?|ftps?|wss?)://[^\s;&|()<>"']*""", re.IGNORECASE)
@@ -1422,7 +1424,9 @@ def refusal_for_command(command: str) -> str | None:
     return None
 
 
-_CONTINUATION = re.compile(r"\\\r?\n")
+_CONTINUATION = {joiner: re.compile(re.escape(joiner) + r"\r?\n")
+                 for joiners in _JOINERS.values() for joiner in joiners}
+_SINGLE_QUOTED = re.compile(r"('[^']*')", re.S)
 _COMMAND_START_CHARS = ("", " ", "\t", "\n", ";", "&", "|", "(")
 _HEREDOC_START = re.compile(r"<<(?!<)(-?)[ \t]*((?:\\.|'[^'\n]*'|\"[^\"\n]*\"|[^ \t\n;&|()<>`'\"\\])+)")
 _CASE_WORD = re.compile(r"(case|esac)(?=[\s;&|)])")
@@ -1434,7 +1438,7 @@ _PLAIN_TEXT = {
 }
 
 
-def _joined_lines(command: str, per_line: bool, unquoted_heredocs: bool = True) -> str:
+def _joined_lines(command: str, per_line: bool, joiner: str, unquoted_heredocs: bool = True) -> str:
     pieces = []
     start = index = 0
     length = len(command)
@@ -1451,7 +1455,7 @@ def _joined_lines(command: str, per_line: bool, unquoted_heredocs: bool = True) 
             continue
         char = command[index]
         before = command[index - 1:index]
-        if char == "\\":
+        if char == joiner:
             if command.startswith("\n", index + 1):
                 pieces.append(command[start:index])
                 start = index + 2
@@ -1459,7 +1463,7 @@ def _joined_lines(command: str, per_line: bool, unquoted_heredocs: bool = True) 
             continue
         if char == "\n" and heredocs:
             pieces.append(command[start:index + 1])
-            index = start = _joined_heredoc_bodies(command, index + 1, heredocs, pieces)
+            index = start = _joined_heredoc_bodies(command, index + 1, heredocs, joiner, pieces)
             heredocs.clear()
             if per_line:
                 stack, cases = [0], [0]
@@ -1482,7 +1486,7 @@ def _joined_lines(command: str, per_line: bool, unquoted_heredocs: bool = True) 
             else:
                 index += 1
                 continue
-        if (command.startswith(("$((", "$["), index) or (
+        if joiner in _ARITHMETIC_JOINERS and (command.startswith(("$((", "$["), index) or (
                 command.startswith("((", index) and context != '"' and before in _COMMAND_START_CHARS)) and (
                 (end := _arithmetic_end(command, index, closes)) > 0):
             index = end
@@ -1611,7 +1615,7 @@ def _quote_end(command: str, index: int, escapes: bool, per_line: bool) -> int:
     return length
 
 
-def _joined_heredoc_bodies(command: str, index: int, heredocs: list[tuple[str, bool, bool]],
+def _joined_heredoc_bodies(command: str, index: int, heredocs: list[tuple[str, bool, bool]], joiner: str,
                            pieces: list[str]) -> int:
     length = len(command)
     for delimiter, tabs, quoted in heredocs:
@@ -1622,7 +1626,7 @@ def _joined_heredoc_bodies(command: str, index: int, heredocs: list[tuple[str, b
                 end = length if end < 0 else end
                 physical = command[index:end]
                 index = end + 1
-                if quoted or (len(physical) - len(physical.rstrip("\\"))) % 2 == 0 or index > length:
+                if quoted or (len(physical) - len(physical.rstrip(joiner))) % 2 == 0 or index > length:
                     line += physical
                     break
                 line += physical[:-1]
@@ -1632,14 +1636,26 @@ def _joined_heredoc_bodies(command: str, index: int, heredocs: list[tuple[str, b
     return min(index, length)
 
 
-def _as_written_and_joined(command: str) -> tuple[str, ...]:
-    if not _CONTINUATION.search(command):
+def _joined_outside_single_quotes(command: str) -> str:
+    parts = _SINGLE_QUOTED.split(command)
+    return "".join(_CONTINUATION["`"].sub("", part) if index % 2 == 0 else part
+                   for index, part in enumerate(parts))
+
+
+def _as_written_and_joined(command: str, joiners: Sequence[str]) -> tuple[str, ...]:
+    joiners = [joiner for joiner in joiners if _CONTINUATION[joiner].search(command)]
+    if not joiners:
         return (command,)
     readings = [command]
     texts = [command, command.replace("\r\n", "\n")] if "\r\n" in command else [command]
-    for text in texts:
-        for per_line, unquoted_heredocs in ((False, True), (True, True), (True, False)):
-            joined = _joined_lines(text, per_line, unquoted_heredocs)
+    for joiner in joiners:
+        for text in texts:
+            for per_line, unquoted_heredocs in ((False, True), (True, True), (True, False)):
+                joined = _joined_lines(text, per_line, joiner, unquoted_heredocs)
+                if joined not in readings:
+                    readings.append(joined)
+        if joiner == "`":
+            joined = _joined_outside_single_quotes(command)
             if joined not in readings:
                 readings.append(joined)
     return tuple(readings)
@@ -1668,7 +1684,7 @@ def decide(payload: dict) -> str | None:
                 return _GLOB_BUDGET_REFUSAL
         return None
     if tool in SHELL_TOOLS:
-        readings = _as_written_and_joined(tool_input.get("command") or "")
+        readings = _as_written_and_joined(tool_input.get("command") or "", _JOINERS[tool])
         for text in readings:
             oversized = _refusal_for_too_many_bracket_classes(text)
             if oversized:
