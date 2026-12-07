@@ -94,8 +94,13 @@ _AWS_VAULT_WORDS = 16
 _PREFIX_WORD = (r"(?:sudo|xargs|nohup|time|nice|exec|env|timeout|doas|stdbuf|command|builtin|eval"
                 r"|(?:ba|da|k|z)?sh|aws-vault|[A-Za-z_]\w*=\S*)")
 _WRAPPER_PATH = r"(?:(?:/[\w.-]+)*/)?"
+_WRAPPER_WORD = (r"(?:sudo|xargs|nohup|time|nice|exec)\s|(?:command|builtin|eval|env|doas|stdbuf|aws-vault\s+exec"
+                 r"|[A-Za-z_]\w*=[^\s\"'\\;&|()<>`{$]*)\s+[^-\s]|timeout\s+[^-\s\d]")
+_WRAPPER_VALUE = rf"{_WRAPPER_WORD}|(?:ba|da|k|z)?sh\s+-\w*c\s+(?:{_WRAPPER_WORD})"
+_VALUE_END = r"(?:(?=\s+-)|(?!\s+-)(?<![;&|(`{])(?<!\bthen)(?<!\bdo)(?<!\belse))"
 _PREFIXES = (
-    rf"(?:(?:sudo|xargs|nohup|time|nice|exec)(?:\s+-\S+(?:\s+[^-\s]\S*)?)*\s+|(?:command(?:\s+-p)?|builtin|eval)\s+|"
+    rf"(?:(?:sudo|xargs|nohup|time|nice|exec)(?:\s+-\S+(?:\s+(?!{_WRAPPER_VALUE})[^-\s]\S*{_VALUE_END})?)*[^\S\n]+"
+    rf"|(?:command(?:\s+-p)?|builtin|eval)\s+|"
     rf"(?:ba|da|k|z)?sh\s+(?:-\S+\s+)*-\w*c\s+[\"']?|[A-Za-z_]\w*={_ASSIGNMENT_VALUE}\s+"
     rf"|env(?=(?P<kf_env>(?:\s+-[uC]\s+\S+|\s+--(?:unset|chdir)(?:[=\s]\S+)?|\s+--(?!split-string\b)[\w-]+(?:=\S*)?"
     rf"|\s+-(?!S\b)\w+)*))(?P=kf_env)(?:\s+--)?(?:\s+|\s+(?:-S\s*|--split-string[=\s])[\"'])"
@@ -846,15 +851,22 @@ _SHELL_TOKEN = re.compile(
     r"|(?P<word>(?:\\.|\$'(?:\\.|[^'\\])*'|'[^']*'|\"(?:\\.|[^\"\\])*\"|[^\s;&|()`<>'\"\\])+)"
     r"|(?P<cut>[;&|()`\n])|[^\S\n]+|.", re.S)
 _QUOTE_PIECE = re.compile(r"\$'((?:\\.|[^'\\])*)'|'([^']*)'|\"((?:\\.|[^\"\\])*)\"|\\(.)", re.S)
-_ANSI_C_ESCAPE = re.compile(r"\\(.)", re.S)
 _DOUBLE_QUOTE_ESCAPE = re.compile(r"\\([\\\"$`\n])")
+_ANSI_C_LETTERS = {
+    "a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f", "n": "\n", "r": "\r",
+    "t": "\t", "v": "\v", "\\": "\\", "'": "'", '"': '"', "?": "?",
+}
+_HEX_DIGITS = "0123456789abcdefABCDEF"
 _ALL_QUOTED = re.compile(r"(?:\$'(?:\\.|[^'\\])*'|'[^']*'|\"(?:\\.|[^\"\\])*\")+", re.S)
 _WORD_PARTS = re.compile(r"[=,:]+")
 _ASSIGNMENT = re.compile(r"[A-Za-z_]\w*=")
 _SEARCH_DEPTH = 3
-_WRAPPER_WORDS = frozenset(("sudo", "doas", "env", "command", "builtin", "eval", "exec", "time",
-                            "nice", "nohup", "xargs", "timeout", "stdbuf", "aws-vault", "sh",
-                            "bash", "zsh", "dash", "ksh"))
+_SCRIPT_HEADS = frozenset(("sh", "bash", "zsh", "dash", "ksh"))
+_WRAPPER_WORDS = frozenset(("sudo", "doas", "env", "command", "builtin", "eval", "exec",
+                            "time", "nice", "nohup", "xargs", "timeout", "stdbuf", "aws-vault"))
+_SED_E_ADDRESS = "0123456789$!,~+-"
+_SED_ADDRESS_FLAGS = "IM"
+_SED_GAP = " \t{"
 _TEXT_COMMANDS = frozenset(("echo", "printf", "sed", "awk", "gawk", "mawk", "nawk"))
 _HOLDING_HEADS = _TEXT_COMMANDS | frozenset(("cd", "true", "false", ":", "sudo", "nice", "nohup", "time"))
 _LITERAL_QUOTED = re.compile(r"(?:'[^']*'|\"[^\"\\$`]*\")+")
@@ -897,10 +909,54 @@ _SEARCH_OPTIONS = {
 }
 
 
+def _decode_ansi_c(body: str) -> str:
+    out: list[str] = []
+    index = 0
+    length = len(body)
+    while index < length:
+        if body[index] != "\\" or index + 1 == length:
+            out.append(body[index])
+            index += 1
+            continue
+        char = body[index + 1]
+        if char in _ANSI_C_LETTERS:
+            out.append(_ANSI_C_LETTERS[char])
+            index += 2
+            continue
+        if char in "01234567":
+            end = index + 2
+            while end < length and end < index + 4 and body[end] in "01234567":
+                end += 1
+            out.append(chr(int(body[index + 1:end], 8) & 0xFF))
+            index = end
+            continue
+        if char in "xXuU":
+            width = 2 if char in "xX" else 4 if char == "u" else 8
+            end = index + 2
+            limit = min(length, index + 2 + width)
+            while end < limit and body[end] in _HEX_DIGITS:
+                end += 1
+            if end == index + 2:
+                out.append("\\" + char)
+                index += 2
+                continue
+            code = int(body[index + 2:end], 16)
+            out.append(chr(code) if code <= 0x10FFFF else body[index:end])
+            index = end
+            continue
+        if char == "c" and index + 2 < length:
+            out.append(chr(ord(body[index + 2]) & 0x1F))
+            index += 3
+            continue
+        out.append("\\")
+        index += 1
+    return "".join(out).split("\0", 1)[0]
+
+
 def _unquote(raw: str) -> str:
     def piece(match: re.Match) -> str:
         if match.group(1) is not None:
-            return _ANSI_C_ESCAPE.sub(r"\1", match.group(1))
+            return _decode_ansi_c(match.group(1))
         if match.group(2) is not None:
             return match.group(2)
         if match.group(3) is not None:
@@ -1112,14 +1168,62 @@ def globs_naming_sensitive(command: str, bare_names: bool = False) -> list[str]:
     return found
 
 
+def _rescan_script(script: list[str] | None, bare_names: bool, found: list[str], budget: _Budget,
+                   depth: int, held: _Held) -> None:
+    if script and depth < _SEARCH_DEPTH:
+        _scan_for_globs(" ".join(script), bare_names, found, budget, depth + 1, held)
+
+
+def _sed_e_texts(script: str) -> list[str]:
+    texts = []
+    for line in script.split("\n"):
+        at = 0
+        while at < len(line):
+            while at < len(line) and line[at] in _SED_GAP:
+                at += 1
+            if at >= len(line):
+                break
+            char = line[at]
+            if char in _SED_E_ADDRESS:
+                at += 1
+                continue
+            if char in "/\\":
+                delimiter = line[at + 1:at + 2] if char == "\\" else char
+                if not delimiter:
+                    break
+                end = at + (2 if char == "\\" else 1)
+                while end < len(line) and line[end] != delimiter:
+                    end += 2 if line[end] == "\\" else 1
+                if end >= len(line):
+                    break
+                at = end + 1
+                while at < len(line) and line[at] in _SED_ADDRESS_FLAGS:
+                    at += 1
+                continue
+            if char == "e":
+                text = line[at + 1:].strip()
+                if text:
+                    texts.append(text)
+                break
+            end = line.find(";", at)
+            if end == -1:
+                break
+            at = end + 1
+    return texts
+
+
 def _scan_for_globs(masked: str, bare_names: bool, found: list[str], budget: _Budget, depth: int,
                     held: _Held) -> None:
     at_start = True
+    wrapped_by_path = False
     git_next = False
     redirect = ""
     search: _SearchArgs | None = None
     text_args: _TextArgs | None = None
     heredocs: list[tuple[str, bool]] = []
+    script: list[str] | None = None
+    shell_state = ""
+    sed_script = False
     position = 0
     while position < len(masked):
         token = _SHELL_TOKEN.match(masked, position)
@@ -1128,7 +1232,9 @@ def _scan_for_globs(masked: str, bare_names: bool, found: list[str], budget: _Bu
         if kind == "cut":
             if token.group() == "`":
                 held.unsafe = True
-            at_start, git_next, redirect, search, text_args = True, False, "", None, None
+            _rescan_script(script, bare_names, found, budget, depth, held)
+            at_start, wrapped_by_path, git_next, redirect, search, text_args = True, False, False, "", None, None
+            script, shell_state, sed_script = None, "", False
             if token.group() == "\n" and heredocs:
                 position = _scan_heredoc_bodies(masked, position, heredocs, bare_names, found, budget, held)
             continue
@@ -1143,6 +1249,8 @@ def _scan_for_globs(masked: str, bare_names: bool, found: list[str], budget: _Bu
             held.unsafe = True
         if depth < _SEARCH_DEPTH and '"' in raw and ("$(" in raw or "`" in raw):
             _scan_for_globs(raw.replace('"', " "), bare_names, found, budget, depth + 1, held)
+        if script is not None:
+            script.append(text)
         if redirect:
             if redirect == "<<" and depth < _SEARCH_DEPTH:
                 delimiter = text
@@ -1150,6 +1258,18 @@ def _scan_for_globs(masked: str, bare_names: bool, found: list[str], budget: _Bu
             redirect = ""
         elif bare_names:
             pass
+        elif shell_state:
+            at_start = False
+            if text.startswith("-") or text.startswith("+"):
+                if "c" in text[1:] and not text.startswith("--"):
+                    shell_state = "command"
+                elif shell_state == "shell":
+                    shell_state = "option"
+            elif shell_state == "command":
+                _rescan_script([text], bare_names, found, budget, depth, held)
+                shell_state = ""
+            elif shell_state == "shell":
+                shell_state = ""
         elif text_args:
             if (raw[0] in "'\"-" or not text_args.plain_args) and text_args.holds(raw, text):
                 held.words.append(text)
@@ -1171,7 +1291,7 @@ def _scan_for_globs(masked: str, bare_names: bool, found: list[str], budget: _Bu
             low = text.lower()
             if text != "$" and not _ASSIGNMENT.match(text) and low not in _HOLDING_HEADS:
                 held.unsafe = True
-            if low == "git":
+            if low == "git" and not wrapped_by_path:
                 git_next, at_start = True, False
                 continue
             if _ASSIGNMENT.match(text):
@@ -1179,15 +1299,39 @@ def _scan_for_globs(masked: str, bare_names: bool, found: list[str], budget: _Bu
                 continue
             if text == "$":
                 continue
-            at_start = low in _WRAPPER_WORDS
-            if low in _SEARCH_OPTIONS and low != "git":
+            if low in _SEARCH_OPTIONS and low != "git" and not wrapped_by_path:
                 search = _SearchArgs(low)
                 continue
+            name = low.rpartition("/")[2]
             if low in _TEXT_COMMANDS:
                 at_start = False
                 text_args = _TextArgs(low, held)
+                sed_script = low == "sed"
                 continue
-        _check_glob_word(text, bare_names, found, budget, depth, held)
+            at_start = name in _WRAPPER_WORDS
+            wrapped_by_path = at_start and "/" in text
+            if low == "eval":
+                script = []
+            elif name in _SCRIPT_HEADS:
+                shell_state = "shell"
+            sed_script = name == "sed"
+        for part in _WORD_PARTS.split(text):
+            if depth < _SEARCH_DEPTH and len(part) > 2 and part.startswith("-") and not part.startswith("--"):
+                _scan_for_globs(part[2:], bare_names, found, budget, depth + 1, held)
+            if sed_script and depth < _SEARCH_DEPTH:
+                unsafe = held.unsafe
+                for line in _sed_e_texts(part):
+                    _scan_for_globs(line, bare_names, found, budget, depth + 1, held)
+                held.unsafe = unsafe
+            if not word_is_candidate(part, bare_names):
+                continue
+            word = part
+            for opener, closer, mark_open, mark_close in (("[:", ":]", "\x01", "\x02"),
+                                                         ("[=", "=]", "\x03", "\x04")):
+                word = word.replace(mark_open, opener).replace(mark_close, closer)
+            if _glob_names_sensitive(word, budget):
+                found.append(word)
+    _rescan_script(script, bare_names, found, budget, depth, held)
 
 
 def _check_glob_word(text: str, bare_names: bool, found: list[str], budget: _Budget, depth: int,
@@ -1213,19 +1357,36 @@ def word_is_candidate(word: str, bare_names: bool) -> bool:
     return not _is_url_remainder(word) and any(c in word for c in "*?[")
 
 
+def _record_literal_path(word: str, found: list[str]) -> None:
+    if not word or word.startswith("-") or not any(c in word for c in "/._"):
+        return
+    found.append(word)
+    if any(glob in word for glob in "*?[") and not _is_url_remainder(word):
+        unglobbed = _GLOB.sub("", word)
+        if unglobbed and unglobbed != word:
+            found.append(unglobbed)
+        if _bracket_class_spans(word) and _may_name_sensitive(word):
+            found.extend(_expand_bracket_classes(word))
+
+
 def paths_in_command(command: str) -> list[str]:
     found: list[str] = []
-    for word in _WORD_SEPARATORS.split(_mask_url_spans(command)):
-        if not word or word.startswith("-") or not any(c in word for c in "/._"):
+    masked = _mask_url_spans(command)
+    for word in _WORD_SEPARATORS.split(masked):
+        _record_literal_path(word, found)
+    if not any(c in masked for c in "'\"\\"):
+        return found
+    position = 0
+    while position < len(masked):
+        token = _SHELL_TOKEN.match(masked, position)
+        position = token.end()
+        if token.lastgroup != "word":
             continue
-        found.append(word)
-        if any(glob in word for glob in "*?["):
-            if not _is_url_remainder(word):
-                unglobbed = _GLOB.sub("", word)
-                if unglobbed and unglobbed != word:
-                    found.append(unglobbed)
-                if _bracket_class_spans(word) and _may_name_sensitive(word):
-                    found.extend(_expand_bracket_classes(word))
+        raw = token.group()
+        if not any(c in raw for c in "'\"\\"):
+            continue
+        for part in _WORD_PARTS.split(_unquote(raw)):
+            _record_literal_path(part, found)
     return found
 
 
