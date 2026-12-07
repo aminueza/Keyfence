@@ -94,8 +94,13 @@ _AWS_VAULT_WORDS = 16
 _PREFIX_WORD = (r"(?:sudo|xargs|nohup|time|nice|exec|env|timeout|doas|stdbuf|command|builtin|eval"
                 r"|(?:ba|da|k|z)?sh|aws-vault|[A-Za-z_]\w*=\S*)")
 _WRAPPER_PATH = r"(?:(?:/[\w.-]+)*/)?"
+_WRAPPER_WORD = (r"(?:sudo|xargs|nohup|time|nice|exec)\s|(?:command|builtin|eval|env|doas|stdbuf|aws-vault\s+exec"
+                 r"|[A-Za-z_]\w*=[^\s\"'\\;&|()<>`{$]*)\s+[^-\s]|timeout\s+[^-\s\d]")
+_WRAPPER_VALUE = rf"{_WRAPPER_WORD}|(?:ba|da|k|z)?sh\s+-\w*c\s+(?:{_WRAPPER_WORD})"
+_VALUE_END = r"(?:(?=\s+-)|(?!\s+-)(?<![;&|(`{])(?<!\bthen)(?<!\bdo)(?<!\belse))"
 _PREFIXES = (
-    rf"(?:(?:sudo|xargs|nohup|time|nice|exec)(?:\s+-\S+(?:\s+[^-\s]\S*)?)*\s+|(?:command(?:\s+-p)?|builtin|eval)\s+|"
+    rf"(?:(?:sudo|xargs|nohup|time|nice|exec)(?:\s+-\S+(?:\s+(?!{_WRAPPER_VALUE})[^-\s]\S*{_VALUE_END})?)*[^\S\n]+"
+    rf"|(?:command(?:\s+-p)?|builtin|eval)\s+|"
     rf"(?:ba|da|k|z)?sh\s+(?:-\S+\s+)*-\w*c\s+[\"']?|[A-Za-z_]\w*={_ASSIGNMENT_VALUE}\s+"
     rf"|env(?=(?P<kf_env>(?:\s+-[uC]\s+\S+|\s+--(?:unset|chdir)(?:[=\s]\S+)?|\s+--(?!split-string\b)[\w-]+(?:=\S*)?"
     rf"|\s+-(?!S\b)\w+)*))(?P=kf_env)(?:\s+--)?(?:\s+|\s+(?:-S\s*|--split-string[=\s])[\"'])"
