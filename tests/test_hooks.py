@@ -297,6 +297,35 @@ def test_a_short_option_without_an_attached_glob_stays_allowed(command):
     assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}}) is None
 
 
+@pytest.mark.parametrize("command", [
+    "cat '.e'nv",
+    "cat .e\\nv",
+    "cat $'\\056env'",
+    "cat $'\\x2eenv'",
+    "cat $'\\056'en*",
+    'cat ".e"nv',
+    "cat .e''nv",
+    "cat $'.env'",
+    "cat $'.env\\0x'",
+    "cat $'.env\\x00'",
+    "cat $'.env\\c@x'",
+    "cat $'.e\\0zz'nv",
+])
+def test_a_secret_file_name_split_by_quotes_or_escapes_is_refused(command):
+    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+
+
+@pytest.mark.parametrize("command", [
+    "cat '.env.example'",
+    "echo $'a\\tb'",
+    "printf '%s\\n' x",
+    "echo $'a\\0b'",
+    "printf $'%s\\0' x",
+])
+def test_a_quoted_ordinary_name_or_escape_stays_allowed(command):
+    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}}) is None
+
+
 def test_a_glob_that_reaches_an_ordinary_name_too_is_allowed():
     assert hooks.globs_naming_sensitive("cat .*") == []
     assert hooks.globs_naming_sensitive("cat *.*") == []
