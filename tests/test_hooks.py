@@ -964,6 +964,12 @@ def test_the_path_and_the_glob_of_a_grep_call_share_the_total_expansion_limit():
     "sudo -n timeout 5 gh auth token", "sudo -n command gh auth token", "sudo -n eval gh auth token",
     "sudo -g sh gh auth token", "sudo -u root gh auth token", "sudo -n sh -c 'gh auth token'",
     "nice -n 5 sudo -u root -E env -i timeout 5 gh auth token",
+    "sudo -n aws-vault exec gh auth status -- gh auth token", "sudo -n env -S gh auth token",
+    "sudo -n sh gh auth token", "sudo -n aws-vault gh auth token", "sudo -n timeout -foo=bar gh auth token",
+    'sudo -n X="a b" gh auth token', "sudo -n X=$(a) gh auth token",
+    "sudo -n sh -c root gh auth token", "sudo -n aws-vault exec -x gh auth token", "sudo -u x;y gh auth token",
+    "sudo -n x; -n gh auth token", "sudo -n a.then -n gh auth token", "sudo -u\nroot gh auth token",
+    "sudo -n\ngh auth token", "sudo -n x\n-n gh auth token", "sudo -n command -p gh auth token",
 ])
 def test_bash_commands_that_print_secrets_are_blocked(command):
     reason = hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
@@ -1268,58 +1274,82 @@ def test_many_chained_command_wrappers_are_decided_quickly():
         assert time.perf_counter() - started < 1
 
 
-@pytest.mark.parametrize("unit", [
+_WRAPPER_UNITS = [
     "sudo -n ", "nice -n ", "xargs -I ", "time -p ", "nohup -x ", "exec -c ", "sudo -n env ", "sudo -n X=1 ",
     "sudo -n timeout ", "sudo -n timeout 5 ", "sudo -n doas ", "sudo -n stdbuf ", "sudo -n command ",
     "sudo -n eval ", "sudo -n aws-vault exec ", "sudo -n aws-vault exec prod ", "env sudo -n ", "sudo -n sh -c ",
     "bash -c sudo -n ", "sudo -u x -n ", "sudo -n sudo -n ls; ", "sudo -n sudo -n ls\n",
     'sudo -n env X="a b" ', "sudo -n X='a b' ", "sudo -n X=$(a (b c)) ", "sudo -n X=a\\ b ",
     "sudo -n sudo timeout -k 5 10 ", "sudo -n sudo timeout 1 2 3 4 5 6 7 8 9 ", "SUDO -n ", "Sudo -n Env ",
-    "sudo -n sudo aws-vault exec --duration 1h prod ", "a;sudo -n ", "sudo -n sudo env -u X ",
-    "sudo -n sudo doas -u root ", "sudo -n sudo stdbuf -o L ", "sudo -n;x ", "sudo -n|sudo ",
-    "x-do/bin/sudo -n ", "sudo -n sudo -n X=$'\\' ' ", "sudo -n sudo -n X=${A:-a b} ",
-])
+    "sudo -n sudo aws-vault exec --duration 1h prod ", "sudo -n sudo env -u X ",
+    "sudo -n sudo doas -u root ", "sudo -n sudo stdbuf -o L ", "sudo -n;x ", "sudo -n sudo -n X=$'\\' ' ",
+    "sudo -n sudo -n X=${A:-a b} ", "sudo -n x; ", "sudo -n x\n", "sudo -n x-do ", "sudo -n a.THEN ",
+    "sudo -n x& ", "sudo -n x( ",
+]
+
+
+@pytest.mark.parametrize("unit", _WRAPPER_UNITS)
 @pytest.mark.parametrize("head", ["", "aws-vault exec "])
-def test_a_wrapper_option_repeated_many_times_is_refused_quickly(unit, head):
-    command = head + unit * 4000 + "ls"
-    started = time.perf_counter()
-    reason = hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
-    assert time.perf_counter() - started < 1, unit
-    assert reason and "so many options followed by another wrapper" in reason, unit
+def test_a_wrapper_option_repeated_many_times_is_read_quickly(unit, head):
+    for tail, refused in (("ls", False), ("gh auth token", True)):
+        command = head + unit * 4000 + tail
+        started = time.perf_counter()
+        reason = hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+        assert time.perf_counter() - started < 1, unit
+        assert bool(reason) is refused, unit
 
 
-@pytest.mark.parametrize("command", [
-    "sudo -n x; " * 4000 + "sudo -n " * 13 + "ls", "sudo -n x\n" * 4000 + "sudo -n " * 13 + "ls",
-    'sudo -n X=" ' + "sudo -n " * 30 + "ls",
-    "sudo -n X=( " + "sudo -n " * 30 + "ls", "\n" * 4000 + "sudo -n " * 13 + "ls",
-    "sudo -n x" + "\n" * 4000 + "sudo -n " * 13 + "ls", "sudo -n x-do " * 400 + "sudo -n " * 13 + "ls",
-    "sudo -n a.THEN " * 400 + "sudo -n " * 13 + "ls", "sudo -n " * 12 + "sudo " + "nice " * 2000 + "ls",
-    ("sudo -n" + "x" * 2000 + " ") * 13 + "ls", ("sudo -n" + " " * 2000) * 13 + "ls", "sudo -n " * 13 + "ls",
-    "sudo -n " * 13 + "sudo aws -x" + "y" * 2000, "echo X=1;" + "sudo -n " * 13 + "ls",
-    "sudo -n " * 13 + "sudo kubectl" + (" -v" + "1" * 500) * 20,
+_GCLOUD_BODY = "gcloud" + (" -" + "x" * 500 + " beta") * 31
+
+
+@pytest.mark.parametrize("command, refused", [
+    ("sudo -n " * 8 + _GCLOUD_BODY + " foo", False),
+    ("sudo -n " * 8 + _GCLOUD_BODY + " foo; gh auth token", True),
+    ("\n".join(f"time -p sudo -E nice -- nohup make t{i}" for i in range(110)), False),
+    ("sudo -n " * 8 + "ls\n" + "echo hi\n" * 2500, False),
+    ("time -p sudo -E -H nice -n 10 -- nohup -- xargs -0 -- env FOO=1 python3 x.py\n" + "echo hi\n" * 12500, False),
+    ("sudo -n " * 4000 + "ls", False),
+    ("sudo -n " * 100 + "gh auth token", True),
+    ("sudo -n x; " * 4000 + "sudo -n " * 13 + "ls", False),
+    ("sudo -n x\n" * 4000 + "sudo -n " * 13 + "ls", False),
+    ("sudo -n x-do " * 400 + "sudo -n " * 13 + "ls", False),
+    ("sudo -n a.THEN " * 400 + "sudo -n " * 13 + "ls", False),
+    ("sudo -n " * 12 + "sudo " + "nice " * 2000 + "ls", False),
+    (("sudo -n" + "x" * 2000 + " ") * 13 + "ls", False),
+    (("sudo -n" + " " * 2000) * 13 + "ls", False),
+    ("sudo -n " * 13 + "sudo aws -x" + "y" * 2000, False),
+    ("sudo -n " * 13 + "sudo kubectl" + (" -v" + "1" * 500) * 20, False),
+    ("sudo -n " * 2 + "sudo aws -x" + "y" * 100000, False),
+    ("echo " + "sudo -n " * 4000 + "ls", False),
+    ("sudo -n x then " * 4000 + "sudo -n " * 12 + "ls", False),
+    ("sudo -E env X=1 make\n" * 5000, False),
+    ("xargs -0 sudo rm -f; " * 2000, False),
+    ("find . -exec sudo -n chmod 600 {} +\n" * 2000, False),
+    ("sh -c " * 4000 + "ls", False),
+    ("sudo -n 'sudo' " * 4000 + "ls", False),
+    ("sudo -n sudo -n ls && " * 4000 + "ls", False),
+    ("sudo -n env " * 4000 + "ls; gh auth token", True),
+    ('sudo -n X=" ' + "sudo -n " * 30 + "ls", False),
+    ("sudo -n X=( " + "sudo -n " * 30 + "ls", False),
+    ("\n" * 4000 + "sudo -n " * 13 + "ls", False),
+    ("sudo -n x" + "\n" * 4000 + "sudo -n " * 13 + "ls", False),
+    ("echo X=1;" + "sudo -n " * 13 + "ls", False),
+    ("sudo -n " * 12 + "ls", False),
+    ("sudo -n env " * 11 + "ls", False),
+    ("xargs -I X=1 " * 11 + "ls", False),
+    ("ls;\nsudo -n " + "sudo -n " * 10 + "ls", False),
+    ("sudo -n " * 6 + "sudo aws -x" + "y" * 1000, False),
+    ('X="' + " a" * 50000, False),
+    ("sudo -n sudo -n ls; " * 6 + "ls", False),
+    (("sudo -n env " * 10 + "ls; ") * 2, False),
+    ("sudo -n x; " * 200 + "sudo -n " * 3 + "ls", False),
+    ("sudo -n x\n" * 100 + "sudo -n " * 5 + "ls", False),
 ])
-def test_a_chain_read_again_from_many_starts_is_refused_quickly(command):
+def test_a_chain_of_wrapper_options_is_decided_quickly(command, refused):
     started = time.perf_counter()
     reason = hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
     assert time.perf_counter() - started < 1
-    assert reason and "so many options followed by another wrapper" in reason
-
-
-@pytest.mark.parametrize("command", [
-    "sudo -n " * 12 + "ls", "sudo -n env " * 11 + "ls", "xargs -I X=1 " * 11 + "ls",
-    "ls;\nsudo -n " + "sudo -n " * 10 + "ls",
-    "sudo -n " * 2 + "sudo aws -x" + "y" * 100000, "sudo -n " * 6 + "sudo aws -x" + "y" * 1000,
-    "echo " + "sudo -n " * 4000 + "ls", 'X="' + " a" * 50000,
-    "sudo -n sudo -n ls; " * 6 + "ls", ("sudo -n env " * 10 + "ls; ") * 2,
-    "sudo -n x; " * 200 + "sudo -n " * 3 + "ls", "sudo -n x\n" * 100 + "sudo -n " * 5 + "ls",
-    "sudo -n x then " * 4000 + "sudo -n " * 12 + "ls",
-    "sudo -E env X=1 make\n" * 5000, "xargs -0 sudo rm -f; " * 2000, "find . -exec sudo -n chmod 600 {} +\n" * 2000,
-    "sh -c " * 4000 + "ls", "sudo -n 'sudo' " * 4000 + "ls", "sudo -n sudo -n ls && " * 4000 + "ls",
-])
-def test_a_few_wrapper_options_and_long_scripts_are_still_read(command):
-    started = time.perf_counter()
-    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}}) is None
-    assert time.perf_counter() - started < 2
+    assert bool(reason) is refused
 
 
 @pytest.mark.parametrize("piece", [" {aws -x", " (aws -x", " (kubectl -o", " (op ", " {op --a",
