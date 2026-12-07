@@ -1212,7 +1212,264 @@ def test_an_assignment_prefix_on_an_ordinary_command_still_passes(command):
 @pytest.mark.parametrize("value", ["{" * 17, "a\\;" * 17, "`" * 17, "${a}" * 17, ">f" * 17, "(a)" * 17])
 def test_an_assignment_value_with_too_many_anchors_is_refused_with_its_reason(value):
     reason = hooks.decide({"tool_name": "Bash", "tool_input": {"command": "X=" + value + "b ls"}})
-    assert reason and "holds more than 16 of" in reason
+    assert reason and "holds more than 16 of `{`, `${ }`, `( )`" in reason
+
+
+@pytest.mark.parametrize("command", [
+    "2>&1 doppler secrets",
+    "echo hi && 2>&1 doppler secrets",
+    "true;2>&1 env",
+    ">/dev/null gh auth token",
+    "<in.txt gh auth token",
+    "&>log gh auth token",
+    "{ 2>&1 gh auth token; }",
+    "&>>log gh auth token",
+    ">>log gh auth token",
+    ">|log gh auth token",
+    "<>log gh auth token",
+    "<<EOF gh auth token",
+    "<<<x gh auth token",
+    "2>log gh auth token",
+    "2>>log gh auth token",
+    "2<>log gh auth token",
+    "2>&- gh auth token",
+    "2<&0 gh auth token",
+    ">&2 gh auth token",
+    "<&0 gh auth token",
+    "10>&1 gh auth token",
+    "> log gh auth token",
+    ">> log gh auth token",
+    "< in.txt gh auth token",
+    "2>& 1 gh auth token",
+    "( 2>&1 gh auth token )",
+    "if true; then 2>&1 gh auth token; fi",
+    "for i in 1; do 2>&1 gh auth token; done",
+    "2>&1 2>&1 gh auth token",
+    "&>log 2>&1 gh auth token",
+    "env 2>&1 gh auth token",
+    "sudo 2>&1 gh auth token",
+    "nohup 2>&1 gh auth token",
+    "X=1 2>&1 gh auth token",
+    "2>&1 X=1 gh auth token",
+    ">/dev/null printenv",
+    ">out env",
+    "2>&1 kubectl get secret db -o yaml",
+    "2>&1 aws secretsmanager get-secret-value --secret-id app",
+    "2>&1 echo $TOKEN",
+    "true;aws-vault exec p -- 2>&1 gh auth token",
+    "timeout 5 2>&1 gh auth token",
+    "timeout 5s 2>/dev/null gh auth token",
+    "timeout -k 1 5 2>&1 gh auth token",
+    "timeout 5 2>log kubectl get secret db -o yaml",
+    "> >(tee log) gh auth token",
+    "2> >(tee err) gh auth token",
+    "< <(echo x) gh auth token",
+])
+def test_a_redirect_in_front_of_the_command_does_not_hide_a_secret_command(command):
+    reason = hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+    assert reason and "keyfence blocked" in reason
+
+
+@pytest.mark.parametrize("command", [
+    "cat <in.txt",
+    "echo hi 2>/dev/null",
+    "ls > out.txt",
+    "make 2>&1 | tee log",
+    "grep -r 2>/dev/null src",
+    "sort -k2 < in.txt",
+    "diff <(echo a) <(echo b)",
+    'python -c "print(1)" > out.txt',
+    "> log ls",
+    "> env ls",
+    "2>&1 ls",
+    "cat > out.txt",
+    "echo done > out.txt",
+    "2>&1 doppler secrets --only-names",
+    "kubectl get pods -o yaml > out.yaml",
+    "tar -czf out.tgz src 2>/dev/null",
+    "npm run build > /dev/null 2>&1",
+    "awk '{print \">\" }' f",
+    "git commit -m '> log gh auth token'",
+    "echo \"> log gh auth token\"",
+    "test 1 -gt 0 && echo yes > out.txt",
+    "for f in *; do echo $f; done > list.txt",
+    "> doppler secrets",
+    ">> doppler secrets",
+    "<> doppler secrets",
+    "<< doppler secrets",
+    "<<< doppler secrets",
+    "< doppler secrets",
+    ">> doppler secrets extra",
+    "<> doppler secrets extra",
+    "ls &>/dev/null env",
+    "ls &>log env",
+    "ls &>>log env",
+    "ls &>/dev/null printenv",
+])
+def test_a_redirect_on_an_ordinary_command_still_passes(command):
+    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}}) is None
+
+
+@pytest.mark.parametrize("command", [
+    ";2>&1 " * 20000 + "gh auth status",
+    "2>&1 " * 20000 + "true",
+    ";> log " * 10000 + "ls",
+    ';>"a b" ' * 10000 + "ls",
+    ";>$(date) " * 10000 + "ls",
+    ";>{ " * 10000 + "ls",
+    ";>{ " * 1000 + "x" * 600 + " gh",
+    ";<<EOF " * 10000 + "ls",
+    ";X=a 2>&1 " * 10000 + "ls",
+    "sudo 2>&1 " * 12000 + "make",
+    "nice >a " * 12000 + "make",
+    "time 2>&1 " * 12000 + "make",
+    "nohup 2>/dev/null " * 6000 + "make",
+    "aws-vault exec >a " * 6000 + "make",
+    "timeout 2>&1 " * 12000 + "make",
+    "echo" + " {2>&1 aws -x" * ((100 * 1024) // 15) + "; aws secretsmanager get-secret-value --secret-id app",
+])
+def test_a_long_line_of_redirects_does_not_hold_the_hook_past_its_timeout(command):
+    started = time.perf_counter()
+    hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+    assert time.perf_counter() - started < 2
+
+
+@pytest.mark.parametrize("unit, small, large", [
+    ("\n> a", 3000, 12000),
+    ("\n2>&1 ", 3000, 12000),
+    (";>" + "${a}" * 16 + " ", 600, 2400),
+    (";> >(tee log) ", 2000, 8000),
+])
+def test_a_line_of_only_redirects_does_not_grow_quadratically(unit, small, large):
+    def seconds(count):
+        started = time.perf_counter()
+        hooks.decide({"tool_name": "Bash", "tool_input": {"command": unit * count}})
+        return time.perf_counter() - started
+
+    small_seconds = seconds(small)
+    large_seconds = seconds(large)
+    # Four times the text: linear growth costs 4x, quadratic 16x. The bound sits
+    # between them, so a quadratic shape fails here and machine noise does not.
+    assert large_seconds < small_seconds * 9
+
+
+@pytest.mark.parametrize("target", [">" + "${a}" * 17, "2>&1 >" + "${a}" * 17, ">a>b" + "${a}" * 18])
+def test_a_redirect_target_with_too_many_anchors_is_refused_with_its_reason(target):
+    reason = hooks.decide({"tool_name": "Bash", "tool_input": {"command": f"{target}b gh auth token"}})
+    assert reason and "holds more than 16 of `{`, `${ }`, `( )`" in reason
+
+
+@pytest.mark.parametrize("command", [
+    "sudo 2>&1 -u root gh auth token",
+    "X=1 2>&1 Y=2 gh auth token",
+    "sudo 2>&1 sudo gh auth token",
+    "nohup 2>&1 nice gh auth token",
+    "2>&1 timeout 2>&1 5 gh auth token",
+    "env 2>&1 -u A gh auth token",
+    "doas 2>&1 gh auth token",
+    "stdbuf 2>&1 -oL gh auth token",
+    "timeout 5 2>&1 -k 1 gh auth token",
+    "xargs 2>&1 -0 gh auth token",
+    "time 2>&1 gh auth token",
+])
+def test_a_redirect_between_two_prefix_words_does_not_hide_the_command(command):
+    reason = hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+    assert reason and "prints secret values" in reason
+
+
+@pytest.mark.parametrize("command", [
+    "{fd}>log gh auth token",
+    "{fd}>&- gh auth token",
+    "{fd}>log doppler secrets",
+])
+def test_a_named_file_descriptor_in_front_of_the_command_does_not_hide_it(command):
+    reason = hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+    assert reason and "prints secret values" in reason
+
+
+@pytest.mark.parametrize("count", [1, 4, 8, 16, 32])
+def test_prefixes_up_to_the_limit_are_still_read(count):
+    reason = hooks.decide({"tool_name": "Bash", "tool_input": {"command": "2>&1 " * count + "gh auth token"}})
+    assert reason and "`gh auth token` prints secret values" in reason
+
+
+@pytest.mark.parametrize("tail", ["printenv", "env", "env -0", "echo $GITHUB_TOKEN", "export -p"])
+def test_a_dump_stays_a_dump_behind_a_long_prefix_run(tail):
+    for prefix in ("X=1 ", "2>&1 ", "sudo "):
+        reason = hooks.decide({"tool_name": "Bash", "tool_input": {"command": prefix * 9 + tail}})
+        assert reason and "prints environment variables" in reason, prefix + tail
+
+
+@pytest.mark.parametrize("command", [
+    "X=1 " * 33 + "gh auth token",
+    "nice " * 33 + "gh auth token",
+    "X=1 " * 1000 + "gh auth token",
+    "X=1 " * 33 + "/usr/bin/gh auth token",
+    "X=1 " * 32 + "sudo -E gh auth token",
+    "X=1 " * 33 + "xargs -0 gh auth token",
+    "2>&1 " * 33 + "/usr/bin/gh auth token",
+])
+def test_a_very_long_run_of_prefixes_still_hides_the_command(command):
+    reason = hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+    assert reason and "prints secret values" in reason
+
+
+@pytest.mark.parametrize("command", [
+    "X=1 " * 40 + "printenv",
+    "X=1 " * 40 + "env",
+    "X=1 " * 33 + "/bin/printenv",
+])
+def test_a_very_long_run_of_prefixes_still_hides_an_environment_dump(command):
+    reason = hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+    assert reason and "prints environment variables" in reason
+
+
+@pytest.mark.parametrize("command", [
+    "X=1 " * 40 + "ls -la",
+    "X=1 " * 40 + "make",
+    "X=1 " * 40 + "env-check",
+    "X=1 " * 40 + "echo hello",
+    "env" + " A=1" * hooks._DUMP_WORD_LIMIT + " make",
+])
+def test_a_very_long_run_of_prefixes_stays_allowed_when_no_command_it_watches_follows(command):
+    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}}) is None
+
+
+@pytest.mark.parametrize("command", [
+    ">a -b " * 2000 + "gh x",
+    "2>&1 -E " * 2000 + "gh x",
+    ">{ " * 20000 + "gh",
+])
+def test_a_long_run_of_redirect_options_does_not_hold_the_hook_past_its_timeout(command):
+    started = time.perf_counter()
+    hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+    assert time.perf_counter() - started < 2
+
+
+@pytest.mark.parametrize("command", [
+    "A=1 B=2 C=3 D=4 E=5 F=6 G=7 H=8 I=9 npm run develop",
+    "A=1 B=2 C=3 D=4 E=5 F=6 G=7 H=8 I=9 ./run.sh --stop",
+    "A=1 B=2 C=3 D=4 E=5 F=6 G=7 H=8 I=9 node server.js --port 80 --host high",
+    "A=1 B=2 C=3 D=4 E=5 F=6 G=7 H=8 I=9 npm run develop && ls",
+])
+def test_a_long_prefix_run_does_not_read_a_tool_name_inside_a_word(command):
+    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}}) is None
+
+
+def test_timeout_with_no_option_keeps_the_decision_it_had():
+    reason = hooks.decide({"tool_name": "Bash", "tool_input": {"command": "timeout gh auth token"}})
+    assert reason and "`gh auth token` prints secret values" in reason
+
+
+@pytest.mark.parametrize("command, blocked", [
+    ("doppler secrets 2>&1", True),
+    ("doppler secrets >&2", True),
+    ("echo hi 2>/dev/null", False),
+    ("cat <in.txt", False),
+])
+def test_a_redirect_after_the_command_keeps_its_decision(command, blocked):
+    reason = hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+    assert bool(reason) is blocked
 
 
 @pytest.mark.parametrize("command", [
