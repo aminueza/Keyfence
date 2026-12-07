@@ -75,7 +75,9 @@ _PREFIXES = (
     rf"|\s+{_LONG_OPTION}|\s+-\w+)*))(?P=kf_stdbuf)(?:\s+--)?\s+"
     rf"|aws-vault\s+exec\s+(?:(?!--[^\S\n])(?!{_PREFIX_WORD}(?![\w-]))\S+[^\S\n]+){{0,{_AWS_VAULT_WORDS}}}"
     rf"(?:--[^\S\n]+)?)*")
-_START = r"(?:^|[;&|(`{]|\b(?:then|do|else)\b)[^\S\n]*" + _WRAPPER_PATH + _PREFIXES + r"(?:(?:/[\w.-]+)+/)?"
+_START_BODY = r"[^\S\n]*" + _WRAPPER_PATH + _PREFIXES + r"(?:(?:/[\w.-]+)+/)?"
+_START = r"(?:^|[;&|(`{]|\b(?:then|do|else)\b)" + _START_BODY
+_EXPANSION_START = r"(?:^|[;&|(`{]|(?<!\$)\b(?:then|do|else)\b)" + _START_BODY
 _DECLARE = r"(?:declare|typeset)(?P<opts>(?:\s+-[A-Za-z]+)*)"
 _FUNCTION_OPTION = re.compile(r"[fF]")
 _DUMP_END = r"\s*(?:[\"']\s*)?(?:$|[;&|)>`])"
@@ -103,22 +105,75 @@ _KUBECTL_DATA_FORMAT = (r"(?:(?:-o|--output)[\s=]*[\"']?"
 _GCLOUD_TRACK = rf"(?:\s+(?:alpha|beta)\b{_O})?"
 _KUBECTL_GET_SECRET = (rf"(?:{_O}\s+get\b{_O}\s+{_KUBECTL_SECRET}"
                        rf"|(?=[^;&|\n]{{0,{_SEGMENT_SCAN_LIMIT}}}\sget\b)(?=[^;&|\n<>]{{0,{_SEGMENT_SCAN_LIMIT}}}{_KUBECTL_SECRET_TYPE}))")
-_SECRET_BODY = (
-    rf"aws{_O}\s+secretsmanager\s+get-secret-value|(?P<ssm>aws{_O}\s+ssm\s+get-parameters?)\b|"
-    rf"aws{_O}\s+configure\s+(?:get\s+\S*(?:secret|token|key)|export-credentials)|"
-    rf"aws{_O}\s+sts\s+(?:get-session-token|get-federation-token|assume-role\S*)|aws{_O}\s+ecr\s+get-login-password|"
-    rf"op{_O}\s+read|op(?=[^\n]{{0,{_SEGMENT_SCAN_LIMIT}}}(?:--reveal|--format[= ]json|--fields)){_O}\s+item\s+get\b|"
-    rf"vault{_O}\s+(?:kv\s+get|read)|(?P<doppler>doppler{_O}\s+secrets)\b|"
-    rf"kubectl(?=[^\n]{{0,{_SEGMENT_SCAN_LIMIT}}}{_KUBECTL_DATA_FORMAT}){_KUBECTL_GET_SECRET}|"
-    rf"(?P<configview>kubectl{_O}\s+config\s+view)\b|"
-    rf"gcloud{_O}{_GCLOUD_TRACK}\s+secrets\s+versions\s+access|"
-    rf"gcloud{_O}{_GCLOUD_TRACK}\s+auth\s+(?:application-default\s+)?print-(?:access|identity)-token|"
-    rf"az{_O}\s+keyvault\s+secret\s+show|az{_O}\s+account\s+get-access-token|"
-    rf"(?P<ghstatus>gh{_O}\s+auth\s+status)\b|gh{_O}\s+auth\s+token|heroku{_O}\s+config(?::get)?|"
-    rf"infisical{_O}\s+(?:secrets|export)|bw{_O}\s+(?:get|list\s+items)"
+_TOOL_MARK = "\x00"
+_SECRET_ALTERNATIVES = (
+    ("aws", _TOOL_MARK + rf"{_O}\s+secretsmanager\s+get-secret-value", True),
+    ("aws", r"(?P<ssm>" + _TOOL_MARK + rf"{_O}\s+ssm\s+get-parameters?)\b", True),
+    ("aws", _TOOL_MARK + rf"{_O}\s+configure\s+(?:get\s+\S*(?:secret|token|key)|export-credentials)", True),
+    ("aws", _TOOL_MARK + rf"{_O}\s+sts\s+(?:get-session-token|get-federation-token|assume-role\S*)", True),
+    ("aws", _TOOL_MARK + rf"{_O}\s+ecr\s+get-login-password", True),
+    ("op", _TOOL_MARK + rf"{_O}\s+read", False),
+    ("op", _TOOL_MARK + rf"(?=[^\n]{{0,{_SEGMENT_SCAN_LIMIT}}}(?:--reveal|--format[= ]json|--fields))"
+     + rf"{_O}\s+item\s+get\b", True),
+    ("vault", _TOOL_MARK + rf"{_O}\s+kv\s+get", True),
+    ("vault", _TOOL_MARK + rf"{_O}\s+read", False),
+    ("doppler", r"(?P<doppler>" + _TOOL_MARK + rf"{_O}\s+secrets)\b", False),
+    ("kubectl", _TOOL_MARK + rf"(?=[^\n]{{0,{_SEGMENT_SCAN_LIMIT}}}{_KUBECTL_DATA_FORMAT})"
+     + _KUBECTL_GET_SECRET, True),
+    ("kubectl", r"(?P<configview>" + _TOOL_MARK + rf"{_O}\s+config\s+view)\b", True),
+    ("gcloud", _TOOL_MARK + rf"{_O}{_GCLOUD_TRACK}\s+secrets\s+versions\s+access", True),
+    ("gcloud", _TOOL_MARK + rf"{_O}{_GCLOUD_TRACK}\s+auth\s+(?:application-default\s+)?"
+     + rf"print-(?:access|identity)-token", True),
+    ("az", _TOOL_MARK + rf"{_O}\s+keyvault\s+secret\s+show", True),
+    ("az", _TOOL_MARK + rf"{_O}\s+account\s+get-access-token", True),
+    ("gh", r"(?P<ghstatus>" + _TOOL_MARK + rf"{_O}\s+auth\s+status)\b", True),
+    ("gh", _TOOL_MARK + rf"{_O}\s+auth\s+token", True),
+    ("heroku", _TOOL_MARK + rf"{_O}\s+config:get", True),
+    ("heroku", _TOOL_MARK + rf"{_O}\s+config", False),
+    ("infisical", _TOOL_MARK + rf"{_O}\s+secrets", False),
+    ("infisical", _TOOL_MARK + rf"{_O}\s+export", False),
+    ("bw", _TOOL_MARK + rf"{_O}\s+get", False),
+    ("bw", _TOOL_MARK + rf"{_O}\s+list\s+items", True),
 )
+_SECRET_BODY = "|".join(pattern.replace(_TOOL_MARK, tool) for tool, pattern, _tail in _SECRET_ALTERNATIVES)
 _SECRET_COMMANDS = re.compile(_START + r"(?P<cmd>" + _SECRET_BODY + r")\b", re.IGNORECASE | re.MULTILINE)
 _SECRET_IN_PREFIX = re.compile(r"(?P<cmd>(?<![\w-])(?:" + _SECRET_BODY + r"))\b", re.IGNORECASE)
+_EXPANSION_WORD = (r"\$\{(?:[^{}]|\{[^{}]*\})*\}|\$\((?:[^()]|\([^()]*\))*\)|\$[A-Za-z_]\w*"
+                   r"|\$[0-9@*#?$!]")
+_EXPANSION_TOKEN = r"[\"']?(?:" + _EXPANSION_WORD + r")[\"']?"
+_EXPANSION_OR_BACKTICK = r"[\"']?(?:" + _EXPANSION_WORD + r"|`[^`\n]+`(?=[^\S\n]|$))[\"']?"
+_ASSIGNED_VALUE = re.compile(r"(?<![\w$])(?P<name>[A-Za-z_]\w*)=(?P<value>[\w.-]+)(?![\w.-])")
+_EXPANSION_REFERENCE = re.compile(r"\$(?:\{(?P<braced>[A-Za-z_]\w*)\}|(?P<name>[A-Za-z_]\w*))")
+def _resolve_assignments(command: str) -> str:
+    values = {match.group("name"): match.group("value") for match in _ASSIGNED_VALUE.finditer(command)}
+    if not values:
+        return command
+    return _EXPANSION_REFERENCE.sub(
+        lambda match: values.get(match.group("braced") or match.group("name"), match.group(0)), command)
+_EXPANDED_PATH = r"(?:/[\w.-]+)*/|\.{1,2}/"
+_GAP_UNIT = r"(?:" + _EXPANDED_PATH + r"|" + _PREFIX_WORD + r"|" + _EXPANSION_TOKEN + r")"
+_EXPANDED_GAP = (r"(?:[\w.-]+)?(?:(?=(?P<kf_gap>[^\S\n]*" + _GAP_UNIT + r"(?:[^\S\n]+" + _GAP_UNIT
+                 + r"){0,4}))(?P=kf_gap))?")
+def _expansion_head(name: str) -> str:
+    return (r"(?:" + _EXPANSION_TOKEN + r"[^\S\n]+)*(?=(?P<" + name + r">" + _EXPANSION_OR_BACKTICK + r"))"
+            + r"(?P=" + name + r")")
+
+
+def _expanded_start(name: str) -> str:
+    return _EXPANSION_START + _expansion_head(name) + _EXPANDED_GAP
+_SECRET_TAIL = "|".join(
+    pattern.replace(_TOOL_MARK, "")
+    for _tool, pattern, tail in _SECRET_ALTERNATIVES if tail)
+_EXPANDED_COMMANDS = (
+    re.compile(_expanded_start("exp") + r"[^\S\n]*(?P<cmd>" + _SECRET_BODY + r")\b", re.IGNORECASE | re.MULTILINE),
+    re.compile(_expanded_start("hid") + r"(?P<cmd>" + _SECRET_TAIL + r")\b", re.IGNORECASE | re.MULTILINE),
+)
+def _expansion_matches(command: str) -> list:
+    if "$" not in command and "`" not in command:
+        return []
+    found = [match for regex in _EXPANDED_COMMANDS for match in regex.finditer(command)]
+    found.sort(key=lambda match: match.start())
+    return found
 _READING = re.compile(_START + r"\Z", re.IGNORECASE | re.MULTILINE)
 _AWS_VAULT = re.compile(r"aws-vault", re.IGNORECASE)
 _WITH_DECRYPTION = re.compile(r"--with-decryption", re.IGNORECASE)
@@ -1040,7 +1095,9 @@ _OPTION_DUMPS = re.compile(
 _SEGMENT_END = re.compile(r"[;|\n]|(?<!>)&(?!>)")
 _SUBSTITUTION_END = re.compile(r"[)`]")
 _ANCHOR = re.compile(r"[;&|(`{\n]|\b(?:then|do|else)\b", re.IGNORECASE)
-_GH_AUTH_STATUS = re.compile(_START + r"gh\s+auth\s+status\b", re.IGNORECASE)
+_GH_AUTH_STATUS = re.compile(
+    _EXPANSION_START + r"(?:" + _expansion_head("ghexp") + _EXPANDED_GAP + r"[^\S\n]*(?:gh[^\S\n]+)?[^\S\n]*"
+    + r"|gh[^\S\n]+)" + r"auth\s+status\b", re.IGNORECASE)
 _OP_FORMAT_JSON = re.compile(r"(?<![\w])OP_FORMAT=(?:[\"'])?json(?:[\"'])?(?!\w)", re.IGNORECASE)
 _OP_ITEM_GET = re.compile(r"(?<!\w)op" + _O + r"\s+item\s+get\b", re.IGNORECASE)
 _SHORT_OPTION_WITH_T = re.compile(r"[\s\"']-[a-su-z]*t", re.IGNORECASE)
@@ -1154,10 +1211,11 @@ def _secret_command(command: str, lines: list[int], ends: list[int]):
     def prints(match) -> bool:
         nonlocal comment_state
         end = match.end()
-        head = next((name for name in _TAIL_OF_HEAD if match.group(name) is not None), None)
+        groups = match.groupdict()
+        head = next((name for name in _TAIL_OF_HEAD if groups.get(name) is not None), None)
         if head is not None:
             return _found_after(tails[head], end, _line_end(lines, end, length))
-        if match.group("doppler") is not None:
+        if groups.get("doppler") is not None:
             if comment_state is None:
                 per_command = _comment_starts(command, ends, True)
                 whole_line = _comment_starts(command, ends, False)
@@ -1181,8 +1239,16 @@ def _secret_command(command: str, lines: list[int], ends: list[int]):
     starts: list[int] = []
     readings = 0
     anchors = [m.start() for m in _ANCHOR.finditer(command)]
+    extra = _expansion_matches(command)
     position = 0
-    while match := _SECRET_COMMANDS.search(command, position):
+    at = 0
+    while True:
+        match = _SECRET_COMMANDS.search(command, position)
+        while at < len(extra) and (match is None or extra[at].start() < match.start()):
+            match = extra[at]
+            at += 1
+        if match is None:
+            break
         end_of_prefix = match.start("cmd")
         if prints(match):
             return match
@@ -1227,7 +1293,21 @@ def refusal_for_command(command: str) -> str | None:
         return "`OP_FORMAT=json op item get` prints secret values"
     m = _secret_command(command, [m.start() for m in _NEWLINE.finditer(command)], ends)
     if m:
+        if m.groupdict().get("exp"):
+            return (f"behind the expansion `{m.group('exp')}` is `{m.group('cmd')}`, which prints "
+                    "secret values")
+        if m.groupdict().get("hid"):
+            return (f"its first word is the expansion `{m.group('hid')}`, so keyfence cannot tell "
+                    "which command runs, and the words after it read like a command that prints "
+                    "secret values")
         return f"`{m.group('cmd')}` prints secret values"
+    if "$" in command:
+        resolved = _resolve_assignments(command)
+        if resolved != command:
+            m = _secret_command(resolved, [m.start() for m in _NEWLINE.finditer(resolved)],
+                                [m.end() for m in _SEGMENT_END.finditer(resolved)])
+            if m:
+                return f"`{m.group('cmd')}` prints secret values, and an expansion in it is set to that"
     m = _UNCHECKED_COMMANDS.search(command)
     if m and m.group("kf_long") is not None:
         return (f"a `NAME=value` word in it holds more than {_VALUE_ANCHOR_LIMIT} of `{{`, `${{ }}`, `( )`, a "
