@@ -1773,6 +1773,13 @@ def test_a_long_line_of_command_starts_does_not_hold_the_hook_past_its_timeout(c
     assert time.perf_counter() - started < 2
 
 
+def test_an_assignment_that_many_expansions_repeat_is_decided_quickly():
+    command = "A=" + "x" * 20000 + " " + "$A" * 20000
+    started = time.perf_counter()
+    hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+    assert time.perf_counter() - started < 2
+
+
 @pytest.mark.parametrize("command", [
     "echo x" + "\n" * 4000 + "y",
     "echo x" + "\n " * 4000 + "y",

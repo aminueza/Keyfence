@@ -175,10 +175,12 @@ _EXPANSION_WORD = (r"\$\{(?:[^{}]|\{[^{}]*\})*\}|\$\((?:[^()]|\([^()]*\))*\)|\$[
                    r"|\$[0-9@*#?$!]")
 _EXPANSION_TOKEN = r"[\"']?(?:" + _EXPANSION_WORD + r")[\"']?"
 _EXPANSION_OR_BACKTICK = r"[\"']?(?:" + _EXPANSION_WORD + r"|`[^`\n]+`(?=[^\S\n]|$))[\"']?"
+_SECRET_TOOLS = frozenset(tool for tool, _pattern, _tail in _SECRET_ALTERNATIVES)
 _ASSIGNED_VALUE = re.compile(r"(?<![\w$])(?P<name>[A-Za-z_]\w*)=(?P<value>[\w.-]+)(?![\w.-])")
 _EXPANSION_REFERENCE = re.compile(r"\$(?:\{(?P<braced>[A-Za-z_]\w*)\}|(?P<name>[A-Za-z_]\w*))")
 def _resolve_assignments(command: str) -> str:
-    values = {match.group("name"): match.group("value") for match in _ASSIGNED_VALUE.finditer(command)}
+    values = {match.group("name"): match.group("value") for match in _ASSIGNED_VALUE.finditer(command)
+              if match.group("value").lower() in _SECRET_TOOLS}
     if not values:
         return command
     return _EXPANSION_REFERENCE.sub(
