@@ -51,8 +51,39 @@ _BRACKET_EXPANSION_CHAR_BUDGET = 1_000_000
 _BRACKET_TOTAL_LIMIT = 50000
 _LONG_OPTION = r"--[\w-]+(?:=\S*)?"
 _VALUE_ANCHOR_LIMIT = 16
+_VALUE_DEPTH = 3
+_PAREN_DEPTH = 4
 _PLAIN_RUN = r"(?:[^\s\"'\\;&|()<>`{$]+)?"
-_VALUE_PIECE = (r"\"(?:[^\"\\]|\\[\s\S])*\"|'[^']*'|\$\((?:[^()]|\([^()]*\))*\)|\$'(?:[^'\\]|\\[\s\S])*'"
+_SINGLE_QUOTED = r"'[^']*'"
+_ANSI_C_QUOTED = r"\$'(?:[^'\\]|\\[\s\S])*'"
+_DQ_PLAIN = r"[^\"\\$]|\\[\s\S]|\$(?!\()"
+_DQ_LITERAL = rf"\"(?:[^\"\\]|\\[\s\S])*\""
+_DQ_UNCLOSED_SUB = rf"\"(?:{_DQ_PLAIN})*\$\([^\"\\]*\""
+
+
+def _double_quoted(depth):
+    plain = _DQ_PLAIN
+    if depth:
+        plain += rf"|{_command_substitution(depth - 1)}"
+    return rf"\"(?:{plain})*\""
+
+
+def _command_substitution(depth):
+    body = (_parens(_PAREN_DEPTH) + "|" + _SINGLE_QUOTED + "|" + _ANSI_C_QUOTED + "|"
+            + _double_quoted(depth) + r"|\\[\s\S]|[^()$\"'\\]|\$(?!')")
+    return rf"\$\((?:{body})*\)"
+
+
+def _parens(depth):
+    body = (rf"{_ANSI_C_QUOTED}|{_SINGLE_QUOTED}|{_DQ_LITERAL}|\\[\s\S]"
+            rf"|[^()\"'\\$]|\$(?!')")
+    if depth:
+        body = _parens(depth - 1) + "|" + body
+    return rf"\((?:{body})*\)"
+
+
+_VALUE_PIECE = (rf"{_double_quoted(_VALUE_DEPTH)}|{_SINGLE_QUOTED}|{_ANSI_C_QUOTED}|"
+                rf"{_command_substitution(_VALUE_DEPTH)}|{_DQ_UNCLOSED_SUB}"
                 r"|\\[^;&|()<>`{]|\$(?![{'(])")
 _VALUE = rf"{_PLAIN_RUN}(?:(?=[\"'$\\])(?:{_VALUE_PIECE}){_PLAIN_RUN})*"
 _VALUE_ANCHOR = r"\$\{(?:[^{}]|\{[^{}]*\})*\}|\([^()]*\)|[`{$]|\\[;&|()<>`{]"
@@ -79,8 +110,10 @@ _START = r"(?:^|[;&|(`{]|\b(?:then|do|else)\b)[^\S\n]*" + _WRAPPER_PATH + _PREFI
 _DECLARE = r"(?:declare|typeset)(?P<opts>(?:\s+-[A-Za-z]+)*)"
 _FUNCTION_OPTION = re.compile(r"[fF]")
 _DUMP_END = r"\s*(?:[\"']\s*)?(?:$|[;&|)>`])"
+_DUMP_NAME_ARG = r"(?:[ \t]+[A-Za-z_]\w*)*"
 _DUMP_COMMANDS = re.compile(
-    _START + r"(?:env|printenv|export(?:\s+-p)?|set|\"(?:env|printenv|set)\"|'(?:env|printenv|set)'|" + _DECLARE + r")" + _DUMP_END,
+    _START + r"(?:env|printenv|export(?:\s+-p)?|set|\"(?:env|printenv|set)\"|'(?:env|printenv|set)'|"
+    + _DECLARE + r"(?P<names>" + _DUMP_NAME_ARG + r"))(?=" + _DUMP_END + r")",
     re.MULTILINE)
 _SECRET_VAR = r"[A-Za-z_]*(?:SECRET|TOKEN|KEY|PASSWORD|PASSWD|CREDENTIAL)[A-Za-z_]*"
 _SECRET_VAR_REF = re.compile(r"\$\{?" + _SECRET_VAR + r"\b", re.IGNORECASE)
@@ -765,9 +798,19 @@ _SEARCH_DEPTH = 3
 _SCRIPT_HEADS = frozenset(("sh", "bash", "zsh", "dash", "ksh"))
 _WRAPPER_WORDS = frozenset(("sudo", "doas", "env", "command", "builtin", "eval", "exec",
                             "time", "nice", "nohup", "xargs", "timeout", "stdbuf", "aws-vault"))
-_SED_ADDRESS = "0123456789$!,~+-"
+_SED_E_ADDRESS = "0123456789$!,~+-"
 _SED_ADDRESS_FLAGS = "IM"
 _SED_GAP = " \t{"
+_TEXT_COMMANDS = frozenset(("echo", "printf", "sed", "awk", "gawk", "mawk", "nawk"))
+_HOLDING_HEADS = _TEXT_COMMANDS | frozenset(("cd", "true", "false", ":", "sudo", "nice", "nohup", "time"))
+_LITERAL_QUOTED = re.compile(r"(?:'[^']*'|\"[^\"\\$`]*\")+")
+_SED_ADDRESS = r"(?:\d+|\$|/(?:\\.|[^/\\\n])*/I?)"
+_PLAIN_SED = re.compile(
+    r"(?:[ \t\n]*(?:" + _SED_ADDRESS + r"(?:(?=[ \t]*,)[ \t]*,[ \t]*" + _SED_ADDRESS + r")?[ \t]*)?(?:![ \t]*)?"
+    r"(?:[dpP=]|s(?P<d>[^\s\\])(?:\\.|(?!(?P=d))[^\\\n])*(?P=d)(?:\\.|(?!(?P=d))[^\\\n])*(?P=d)[gpiImM0-9]*)"
+    r"[ \t]*(?:[;\n]|\Z))+")
+_AWK_RUNS = re.compile(r"system|\||@")
+_AWK_STRING = re.compile(r"\"((?:\\[\s\S]|[^\"\\])*)(?:\"|\\?\Z)")
 
 
 def _option_table(pattern: str, file: str, value: str) -> dict[str, str]:
@@ -864,8 +907,122 @@ class _SearchArgs:
         return None if kind == "pattern" else value
 
 
+class _Held:
+    def __init__(self):
+        self.words: list[str] = []
+        self.unsafe = False
+
+
+class _TextArgs:
+    def __init__(self, command: str, held: _Held):
+        self.command = "awk" if command.endswith("awk") else command
+        self.held = held
+        self.options_done = self.plain_args = command in ("echo", "printf")
+        self.script_seen = False
+        self.next_kind = ""
+
+    def holds(self, raw: str, text: str) -> bool:
+        literal = bool(_LITERAL_QUOTED.fullmatch(raw))
+        if self.command == "printf" and text.startswith("-v"):
+            self.held.unsafe = True
+        if self.command in ("echo", "printf"):
+            return literal
+        if self.next_kind:
+            kind, self.next_kind = self.next_kind, ""
+            return kind == "script" and self._script(text, literal)
+        if not self.options_done and text.startswith("-") and text != "-":
+            self._option(text)
+            return False
+        if self.script_seen:
+            return False
+        self.script_seen = True
+        return self._script(text, literal)
+
+    def _script(self, text: str, literal: bool) -> bool:
+        if self.command == "sed":
+            plain = not text or bool(_PLAIN_SED.fullmatch(text))
+        else:
+            plain = not _AWK_RUNS.search(text)
+        if not plain:
+            self.held.unsafe = True
+        return plain and literal and bool(text)
+
+    def _option(self, text: str) -> None:
+        if text == "--":
+            self.options_done = True
+            return
+        if self.command == "sed":
+            self._sed_option(text)
+        else:
+            self._awk_option(text)
+
+    def _sed_option(self, text: str) -> None:
+        name, equals, _ = text.partition("=")
+        if text.startswith("--"):
+            if name.startswith("--e"):
+                self._expect_script(equals)
+            elif name.startswith("--f"):
+                self.held.unsafe = True
+            elif name.startswith("--l") and not equals:
+                self.next_kind = "value"
+            return
+        letters = text[1:]
+        for at, letter in enumerate(letters, 1):
+            if letter == "f":
+                self.held.unsafe = True
+                return
+            if letter == "e":
+                self._expect_script(at < len(letters))
+                return
+            if letter in "il":
+                if letter == "l" and at == len(letters):
+                    self.next_kind = "value"
+                return
+
+    def _expect_script(self, attached: bool | str) -> None:
+        self.script_seen = True
+        if attached:
+            self.held.unsafe = True
+        else:
+            self.next_kind = "script"
+
+    def _awk_option(self, text: str) -> None:
+        name, equals, _ = text.partition("=")
+        if text.startswith("--"):
+            if any(option.startswith(name) for option in ("--file", "--source", "--include", "--exec", "--load", "--debug")):
+                self.held.unsafe = True
+            elif any(option.startswith(name) for option in ("--assign", "--field-separator")) and not equals:
+                self.next_kind = "value"
+            return
+        letters = text[1:]
+        for at, letter in enumerate(letters, 1):
+            if letter in "feEilWD":
+                self.held.unsafe = True
+                return
+            if letter in "vFdop":
+                if letter in "vF" and at == len(letters):
+                    self.next_kind = "value"
+                return
+
+
+def _single_quoted_out(match: re.Match) -> str:
+    return "" if match.group(2) is not None else match.group(0)
+
+
+def _check_word(text: str, bare_names: bool, found: list[str], budget: _Budget) -> None:
+    for part in _WORD_PARTS.split(text):
+        if not word_is_candidate(part, bare_names):
+            continue
+        word = part
+        for opener, closer, mark_open, mark_close in (("[:", ":]", "\x01", "\x02"),
+                                                     ("[=", "=]", "\x03", "\x04")):
+            word = word.replace(mark_open, opener).replace(mark_close, closer)
+        if _glob_names_sensitive(word, budget):
+            found.append(word)
+
+
 def _scan_heredoc_bodies(masked: str, position: int, heredocs: list[tuple[str, bool]], bare_names: bool,
-                         found: list[str], budget: _Budget) -> int:
+                         found: list[str], budget: _Budget, held: _Held) -> int:
     pending = heredocs[:]
     heredocs.clear()
     for delimiter, tabs in pending:
@@ -878,11 +1035,11 @@ def _scan_heredoc_bodies(masked: str, position: int, heredocs: list[tuple[str, b
             if (line.lstrip("\t") if tabs else line) == delimiter:
                 break
         body = masked[start:position]
-        _scan_for_globs(body, bare_names, found, budget, _SEARCH_DEPTH)
+        _scan_for_globs(body, bare_names, found, budget, _SEARCH_DEPTH, held)
         if any(quote in body for quote in "'\"\\"):
             for quote in "'\"\\":
                 body = body.replace(quote, " ")
-            _scan_for_globs(body, bare_names, found, budget, _SEARCH_DEPTH)
+            _scan_for_globs(body, bare_names, found, budget, _SEARCH_DEPTH, held)
     return min(position, len(masked))
 
 
@@ -892,14 +1049,19 @@ def globs_naming_sensitive(command: str, bare_names: bool = False) -> list[str]:
                                                  ("[=", "=]", "\x03", "\x04")):
         masked = masked.replace(opener, mark_open).replace(closer, mark_close)
     found: list[str] = []
-    _scan_for_globs(masked, bare_names, found, _Budget(), 0)
+    held = _Held()
+    budget = _Budget()
+    _scan_for_globs(masked, bare_names, found, budget, 0, held)
+    if held.unsafe:
+        for text in held.words:
+            _check_word(text, bare_names, found, budget)
     return found
 
 
 def _rescan_script(script: list[str] | None, bare_names: bool, found: list[str], budget: _Budget,
-                   depth: int) -> None:
+                   depth: int, held: _Held) -> None:
     if script and depth < _SEARCH_DEPTH:
-        _scan_for_globs(" ".join(script), bare_names, found, budget, depth + 1)
+        _scan_for_globs(" ".join(script), bare_names, found, budget, depth + 1, held)
 
 
 def _sed_e_texts(script: str) -> list[str]:
@@ -912,7 +1074,7 @@ def _sed_e_texts(script: str) -> list[str]:
             if at >= len(line):
                 break
             char = line[at]
-            if char in _SED_ADDRESS:
+            if char in _SED_E_ADDRESS:
                 at += 1
                 continue
             if char in "/\\":
@@ -940,12 +1102,14 @@ def _sed_e_texts(script: str) -> list[str]:
     return texts
 
 
-def _scan_for_globs(masked: str, bare_names: bool, found: list[str], budget: _Budget, depth: int) -> None:
+def _scan_for_globs(masked: str, bare_names: bool, found: list[str], budget: _Budget, depth: int,
+                    held: _Held) -> None:
     at_start = True
     wrapped_by_path = False
     git_next = False
     redirect = ""
     search: _SearchArgs | None = None
+    text_args: _TextArgs | None = None
     heredocs: list[tuple[str, bool]] = []
     script: list[str] | None = None
     shell_state = ""
@@ -956,11 +1120,13 @@ def _scan_for_globs(masked: str, bare_names: bool, found: list[str], budget: _Bu
         position = token.end()
         kind = token.lastgroup
         if kind == "cut":
-            _rescan_script(script, bare_names, found, budget, depth)
-            at_start, wrapped_by_path, git_next, redirect, search = True, False, False, "", None
+            if token.group() == "`":
+                held.unsafe = True
+            _rescan_script(script, bare_names, found, budget, depth, held)
+            at_start, wrapped_by_path, git_next, redirect, search, text_args = True, False, False, "", None, None
             script, shell_state, sed_script = None, "", False
             if token.group() == "\n" and heredocs:
-                position = _scan_heredoc_bodies(masked, position, heredocs, bare_names, found, budget)
+                position = _scan_heredoc_bodies(masked, position, heredocs, bare_names, found, budget, held)
             continue
         if kind == "redirect":
             redirect = token.group().lstrip("0123456789")
@@ -969,8 +1135,10 @@ def _scan_for_globs(masked: str, bare_names: bool, found: list[str], budget: _Bu
             continue
         raw = token.group()
         text = _unquote(raw)
+        if "$" in raw and "$" in _QUOTE_PIECE.sub(_single_quoted_out, raw):
+            held.unsafe = True
         if depth < _SEARCH_DEPTH and '"' in raw and ("$(" in raw or "`" in raw):
-            _scan_for_globs(raw.replace('"', " "), bare_names, found, budget, depth + 1)
+            _scan_for_globs(raw.replace('"', " "), bare_names, found, budget, depth + 1, held)
         if script is not None:
             script.append(text)
         if redirect:
@@ -988,10 +1156,17 @@ def _scan_for_globs(masked: str, bare_names: bool, found: list[str], budget: _Bu
                 elif shell_state == "shell":
                     shell_state = "option"
             elif shell_state == "command":
-                _rescan_script([text], bare_names, found, budget, depth)
+                _rescan_script([text], bare_names, found, budget, depth, held)
                 shell_state = ""
             elif shell_state == "shell":
                 shell_state = ""
+        elif text_args:
+            if (raw[0] in "'\"-" or not text_args.plain_args) and text_args.holds(raw, text):
+                held.words.append(text)
+                continue
+            if text_args.command == "awk" and depth < _SEARCH_DEPTH and _AWK_RUNS.search(text):
+                for literal in _AWK_STRING.findall(text):
+                    _scan_for_globs(literal, bare_names, found, budget, depth + 1, held)
         elif search:
             checked = search.word_to_check(raw, text)
             if checked is None:
@@ -1004,6 +1179,8 @@ def _scan_for_globs(masked: str, bare_names: bool, found: list[str], budget: _Bu
                 continue
         elif at_start:
             low = text.lower()
+            if text != "$" and not _ASSIGNMENT.match(text) and low not in _HOLDING_HEADS:
+                held.unsafe = True
             if low == "git" and not wrapped_by_path:
                 git_next, at_start = True, False
                 continue
@@ -1013,6 +1190,11 @@ def _scan_for_globs(masked: str, bare_names: bool, found: list[str], budget: _Bu
                 search = _SearchArgs(low)
                 continue
             name = low.rpartition("/")[2]
+            if low in _TEXT_COMMANDS:
+                at_start = False
+                text_args = _TextArgs(low, held)
+                sed_script = low == "sed"
+                continue
             at_start = name in _WRAPPER_WORDS
             wrapped_by_path = at_start and "/" in text
             if low == "eval":
@@ -1022,10 +1204,12 @@ def _scan_for_globs(masked: str, bare_names: bool, found: list[str], budget: _Bu
             sed_script = name == "sed"
         for part in _WORD_PARTS.split(text):
             if depth < _SEARCH_DEPTH and len(part) > 2 and part.startswith("-") and not part.startswith("--"):
-                _scan_for_globs(part[2:], bare_names, found, budget, depth + 1)
+                _scan_for_globs(part[2:], bare_names, found, budget, depth + 1, held)
             if sed_script and depth < _SEARCH_DEPTH:
+                unsafe = held.unsafe
                 for line in _sed_e_texts(part):
-                    _scan_for_globs(line, bare_names, found, budget, depth + 1)
+                    _scan_for_globs(line, bare_names, found, budget, depth + 1, held)
+                held.unsafe = unsafe
             if not word_is_candidate(part, bare_names):
                 continue
             word = part
@@ -1034,7 +1218,7 @@ def _scan_for_globs(masked: str, bare_names: bool, found: list[str], budget: _Bu
                 word = word.replace(mark_open, opener).replace(mark_close, closer)
             if _glob_names_sensitive(word, budget):
                 found.append(word)
-    _rescan_script(script, bare_names, found, budget, depth)
+    _rescan_script(script, bare_names, found, budget, depth, held)
 
 
 def word_is_candidate(word: str, bare_names: bool) -> bool:
@@ -1294,7 +1478,8 @@ def _secret_command(command: str, lines: list[int], ends: list[int]):
 
 def refusal_for_command(command: str) -> str | None:
     dump = [m for m in _DUMP_COMMANDS.finditer(command)
-            if not _FUNCTION_OPTION.search(m.group("opts") or "")]
+            if not _FUNCTION_OPTION.search(m.group("opts") or "")
+            and (not m.group("names") or not m.group("opts") or "p" in m.group("opts"))]
     ends = [m.end() for m in _SEGMENT_END.finditer(command)]
     if (dump or _PROC_ENVIRON.search(command) or _prints_a_named_variable(command, ends)
             or ("env" in command and _OPTION_DUMPS.search(command))):
@@ -1316,6 +1501,229 @@ def refusal_for_command(command: str) -> str | None:
                 f"({_OPTION_LIMIT} options, {_SEGMENT_SCAN_LIMIT} characters), so it cannot tell whether "
                 "the command prints secret values")
     return None
+
+
+_CONTINUATION = re.compile(r"\\\r?\n")
+_COMMAND_START_CHARS = ("", " ", "\t", "\n", ";", "&", "|", "(")
+_HEREDOC_START = re.compile(r"<<(?!<)(-?)[ \t]*((?:\\.|'[^'\n]*'|\"[^\"\n]*\"|[^ \t\n;&|()<>`'\"\\])+)")
+_CASE_WORD = re.compile(r"(case|esac)(?=[\s;&|)])")
+_PLAIN_TEXT = {
+    "`": re.compile(r"[^`\\\n]+"),
+    '"': re.compile(r"[^\"\\\n$`]+"),
+    "{": re.compile(r"[^}\\\n'\"$`]+"),
+    0: re.compile(r"(?:(?!(?:case|esac)[\s;&|)])[^\\\n`\"'$#()<])+"),
+}
+
+
+def _joined_lines(command: str, per_line: bool, unquoted_heredocs: bool = True) -> str:
+    pieces = []
+    start = index = 0
+    length = len(command)
+    stack: list = [0]
+    cases = [0]
+    heredocs: list[tuple[str, bool, bool]] = []
+    closes: dict[str, dict[int, int]] = {}
+    word_goes_on = -1
+    while index < length:
+        context = stack[-1]
+        plain = _PLAIN_TEXT[context if isinstance(context, str) else 0].match(command, index)
+        if plain:
+            index = plain.end()
+            continue
+        char = command[index]
+        before = command[index - 1:index]
+        if char == "\\":
+            if command.startswith("\n", index + 1):
+                pieces.append(command[start:index])
+                start = index + 2
+            index += 2
+            continue
+        if char == "\n" and heredocs:
+            pieces.append(command[start:index + 1])
+            index = start = _joined_heredoc_bodies(command, index + 1, heredocs, pieces)
+            heredocs.clear()
+            if per_line:
+                stack, cases = [0], [0]
+            continue
+        if char == "\n" and per_line:
+            stack, cases = [0], [0]
+            index += 1
+            continue
+        if context == "`":
+            if char == "`":
+                stack.pop()
+                cases.pop()
+                word_goes_on = index + 1
+            index += 1
+            continue
+        if context == '"':
+            if char == '"' or (char == "$" and command.startswith("{", index + 1)) or (
+                    command.startswith("$(", index)) or char == "`":
+                pass
+            else:
+                index += 1
+                continue
+        if (command.startswith(("$((", "$["), index) or (
+                command.startswith("((", index) and context != '"' and before in _COMMAND_START_CHARS)) and (
+                (end := _arithmetic_end(command, index, closes)) > 0):
+            index = end
+            word_goes_on = end if char == "$" else -1
+            continue
+        if char == "$" and command.startswith("$", index + 1):
+            index += 2
+        elif char == "$" and command.startswith("{", index + 1):
+            stack.append("{")
+            cases.append(0)
+            index += 2
+        elif command.startswith("$(", index):
+            stack.append(1)
+            cases.append(0)
+            index += 2
+        elif char == "`":
+            stack.append("`")
+            cases.append(0)
+            index += 1
+        elif context == '"':
+            stack.pop()
+            cases.pop()
+            index += 1
+        elif char == "'" or command.startswith("$'", index):
+            index = _quote_end(command, index + 1 + (char == "$"), char == "$", per_line)
+        elif char == '"':
+            stack.append('"')
+            cases.append(0)
+            index += 1
+        elif context == "{" and char == "}":
+            stack.pop()
+            cases.pop()
+            index += 1
+        elif context == "{":
+            index += 1
+        elif char == "#" and (before in _COMMAND_START_CHARS or (before == ")" and index != word_goes_on)):
+            newline = command.find("\n", index)
+            index = length if newline < 0 else newline
+        elif (word := _CASE_WORD.match(command, index)) and before in _COMMAND_START_CHARS:
+            cases[-1] += 1 if word.group(1) == "case" else -1 if cases[-1] else 0
+            index = word.end()
+        elif char in "()" and context != 0 and not cases[-1]:
+            if char == "(":
+                stack[-1] += 1
+            elif context == 1:
+                stack.pop()
+                cases.pop()
+                word_goes_on = index + 1
+            else:
+                stack[-1] -= 1
+            index += 1
+        elif char == "<" and before != "<" and (heredoc := _HEREDOC_START.match(command, index)) and (
+                unquoted_heredocs or heredoc.group(2) != _unquote(heredoc.group(2))):
+            word = heredoc.group(2)
+            heredocs.append((_unquote(word), heredoc.group(1) == "-", word != _unquote(word)))
+            index = heredoc.end()
+        else:
+            index += 1
+    pieces.append(command[start:])
+    return "".join(pieces)
+
+
+def _arithmetic_end(command: str, index: int, closes: dict[str, dict[int, int]]) -> int:
+    close = "]" if command.startswith("$[", index) else ")"
+    index += 2 if close == "]" or command[index] == "(" else 3
+    found = _first_close(command, index, "[" if close == "]" else "(", close, closes.setdefault(close, {}))
+    if found < 0:
+        return -1
+    if close == "]":
+        return found + 1
+    return found + 2 if command.startswith(")", found + 1) else -1
+
+
+def _first_close(command: str, index: int, opener: str, close: str, known: dict[int, int]) -> int:
+    length = len(command)
+    waiting: list[list[int]] = [[]]
+    while True:
+        if index >= length:
+            found = -1
+        elif index in known:
+            found = known[index]
+        elif command[index] == close:
+            found = index
+        else:
+            waiting[-1].append(index)
+            char = command[index]
+            if char == opener:
+                waiting.append([])
+                index += 1
+            else:
+                index = _arithmetic_token_end(command, index, char)
+            continue
+        while True:
+            for position in waiting.pop():
+                known[position] = found
+            if not waiting:
+                return found
+            if found >= 0:
+                index = found + 1
+                break
+
+
+def _arithmetic_token_end(command: str, index: int, char: str) -> int:
+    if char == "\\":
+        return index + 2
+    if char == "'":
+        return _quote_end(command, index + 1, False, False)
+    if char == '"':
+        index += 1
+        length = len(command)
+        while index < length and command[index] != '"':
+            index += 2 if command[index] == "\\" else 1
+        return index + 1
+    return index + 1
+
+
+def _quote_end(command: str, index: int, escapes: bool, per_line: bool) -> int:
+    length = len(command)
+    while index < length:
+        char = command[index]
+        if char == "'":
+            return index + 1
+        if char == "\n" and per_line:
+            return index
+        index += 2 if escapes and char == "\\" else 1
+    return length
+
+
+def _joined_heredoc_bodies(command: str, index: int, heredocs: list[tuple[str, bool, bool]],
+                           pieces: list[str]) -> int:
+    length = len(command)
+    for delimiter, tabs, quoted in heredocs:
+        while index < length:
+            line = ""
+            while index < length:
+                end = command.find("\n", index)
+                end = length if end < 0 else end
+                physical = command[index:end]
+                index = end + 1
+                if quoted or (len(physical) - len(physical.rstrip("\\"))) % 2 == 0 or index > length:
+                    line += physical
+                    break
+                line += physical[:-1]
+            pieces.append(line + "\n")
+            if (line.lstrip("\t") if tabs else line) == delimiter:
+                break
+    return min(index, length)
+
+
+def _as_written_and_joined(command: str) -> tuple[str, ...]:
+    if not _CONTINUATION.search(command):
+        return (command,)
+    readings = [command]
+    texts = [command, command.replace("\r\n", "\n")] if "\r\n" in command else [command]
+    for text in texts:
+        for per_line, unquoted_heredocs in ((False, True), (True, True), (True, False)):
+            joined = _joined_lines(text, per_line, unquoted_heredocs)
+            if joined not in readings:
+                readings.append(joined)
+    return tuple(readings)
 
 
 def decide(payload: dict) -> str | None:
@@ -1341,23 +1749,25 @@ def decide(payload: dict) -> str | None:
                 return _GLOB_BUDGET_REFUSAL
         return None
     if tool in SHELL_TOOLS:
-        command = tool_input.get("command") or ""
-        oversized = _refusal_for_too_many_bracket_classes(command)
-        if oversized:
-            return oversized
-        for path in paths_in_command(command):
-            if is_sensitive(path):
-                return _reason(path)
-        try:
-            globs = globs_naming_sensitive(command)
-        except _GlobBudgetSpent:
-            return _GLOB_BUDGET_REFUSAL
-        if globs:
-            return _reason(globs[0])
-        why = refusal_for_command(command)
-        if why:
-            return (f"keyfence blocked this command: {why}. Secrets must not enter the model "
-                    "context. Ask the user to run it themselves if the output is needed.")
+        readings = _as_written_and_joined(tool_input.get("command") or "")
+        for text in readings:
+            oversized = _refusal_for_too_many_bracket_classes(text)
+            if oversized:
+                return oversized
+            for path in paths_in_command(text):
+                if is_sensitive(path):
+                    return _reason(path)
+            try:
+                globs = globs_naming_sensitive(text)
+            except _GlobBudgetSpent:
+                return _GLOB_BUDGET_REFUSAL
+            if globs:
+                return _reason(globs[0])
+        for text in readings:
+            why = refusal_for_command(text)
+            if why:
+                return (f"keyfence blocked this command: {why}. Secrets must not enter the model "
+                        "context. Ask the user to run it themselves if the output is needed.")
     return None
 
 
