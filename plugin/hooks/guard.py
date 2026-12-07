@@ -842,7 +842,7 @@ def _decode_ansi_c(body: str) -> str:
             continue
         out.append("\\")
         index += 1
-    return "".join(out)
+    return "".join(out).split("\0", 1)[0]
 
 
 def _unquote(raw: str) -> str:

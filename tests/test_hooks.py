@@ -271,6 +271,10 @@ def test_a_short_option_without_an_attached_glob_stays_allowed(command):
     'cat ".e"nv',
     "cat .e''nv",
     "cat $'.env'",
+    "cat $'.env\\0x'",
+    "cat $'.env\\x00'",
+    "cat $'.env\\c@x'",
+    "cat $'.e\\0zz'nv",
 ])
 def test_a_secret_file_name_split_by_quotes_or_escapes_is_refused(command):
     assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
@@ -280,6 +284,8 @@ def test_a_secret_file_name_split_by_quotes_or_escapes_is_refused(command):
     "cat '.env.example'",
     "echo $'a\\tb'",
     "printf '%s\\n' x",
+    "echo $'a\\0b'",
+    "printf $'%s\\0' x",
 ])
 def test_a_quoted_ordinary_name_or_escape_stays_allowed(command):
     assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}}) is None
