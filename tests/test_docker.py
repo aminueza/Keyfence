@@ -209,8 +209,31 @@ def test_the_image_installs_the_project_without_resolving_dependencies_again():
     assert "--no-build-isolation" in project[0], "the build backend is fetched without a hash"
     install = next(line for line in instructions() if line.startswith("RUN ") and "/app" in line)
     assert install.index("--no-build-isolation /app") < install.index("pip uninstall -y setuptools")
+
+
+def test_the_image_leaves_out_tornado_and_checks_every_other_requirement():
+    assert "tornado" not in docker_requirements()
     hashed = [command for command in pip_commands() if "--require-hashes" in command]
-    assert hashed and not any("--no-deps" in command for command in hashed)
+    assert len(hashed) == 1 and "--no-deps" in hashed[0], hashed
+    install = next(line for line in instructions() if line.startswith("RUN ") and "--require-hashes" in line)
+    check = install[install.index("pip check"):]
+    assert install.index("pip uninstall -y setuptools") < install.index("pip check")
+    assert '-e "mitmproxy [0-9.]* requires tornado, which is not installed\\."' in check
+    assert check.endswith("| { ! grep . ; }")
+
+
+@pytest.mark.parametrize("output, passes", [
+    ("No broken requirements found.", True),
+    ("mitmproxy 12.3.1 requires tornado, which is not installed.", True),
+    ("mitmproxy 12.3.1 requires tornado, which is not installed.\naioquic 1.2.0 requires certifi, which is not installed.", False),
+    ("mitmproxy 12.3.1 has requirement tornado<=6.5.10, but you have tornado 6.6.2.", False),
+    ("pyyaml 6.0.4 requires setuptools, which is not installed.", False),
+])
+def test_the_pip_check_of_the_image_lets_only_the_missing_tornado_through(output, passes):
+    install = next(line for line in instructions() if line.startswith("RUN ") and "--require-hashes" in line)
+    check = install[install.index("pip check") + len("pip check"):]
+    result = subprocess.run(["sh", "-c", f'printf "%s\\n" "$1" {check}', "sh", output], capture_output=True, text=True)
+    assert (result.returncode == 0) is passes, result.stdout
 
 
 def test_the_image_and_the_entrypoint_agree_on_where_the_ca_lives():
