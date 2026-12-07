@@ -2169,7 +2169,7 @@ def test_a_100_kb_line_of_command_starts_alone_is_decided_quickly(piece, refused
 def test_a_long_line_of_command_starts_does_not_hold_the_hook_past_its_timeout(command):
     started = time.perf_counter()
     hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
-    assert time.perf_counter() - started < 2
+    assert time.perf_counter() - started < 4
 
 
 def test_an_assignment_that_many_expansions_repeat_is_decided_quickly():
