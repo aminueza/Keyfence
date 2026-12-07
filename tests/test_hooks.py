@@ -2858,6 +2858,51 @@ def test_the_plugin_guard_runs_under_the_system_python_3_9(command, code):
     assert done.returncode == code, done.stderr
 
 
+def _in_a_fresh_interpreter(script):
+    env = dict(os.environ, PYTHONPATH=str(ROOT))
+    done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, env=env)
+    assert done.returncode == 0, done.stderr
+    return done.stdout
+
+
+def test_importing_the_hooks_stays_fast():
+    script = "import time; t = time.perf_counter(); import keyfence.hooks; print(time.perf_counter() - t)"
+    assert float(_in_a_fresh_interpreter(script)) < 1
+
+
+@pytest.mark.parametrize("command, compiled", [
+    ("ls -la", []),
+    ("make 2>&1 | tail -5", []),
+    ("gh pr view 3 > a", [["prefix"]]),
+    ("env A=1 gh pr view 3 2>&1", [["env", "prefix"]]),
+])
+def test_a_redirect_pattern_is_compiled_only_for_a_command_that_can_use_it(command, compiled):
+    script = (
+        "import json; from keyfence import hooks;"
+        f"hooks.decide({{'tool_name': 'Bash', 'tool_input': {{'command': {command!r}}}}});"
+        "print(json.dumps(sorted(sorted(names) for names in hooks._SECRET_COMMANDS._compiled)))"
+    )
+    assert json.loads(_in_a_fresh_interpreter(script)) == compiled
+
+
+@pytest.mark.parametrize("command", [
+    "ls -la", "gh auth token", "env 2>&1 -u A gh auth token", "timeout 5 2>&1 printenv", "2>&1 doppler secrets",
+    "doas >a stdbuf >b -oL gh auth token", "echo $GITHUB_TOKEN > a", "x=1; >a{ env",
+])
+def test_the_lazily_chosen_patterns_decide_as_the_full_patterns(command, monkeypatch):
+    expected = hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+    full = hooks._redirects_for(("prefix",) + hooks._OPTION_WRAPPERS)
+    monkeypatch.setattr(hooks, "_redirects_for", lambda names: full)
+    for value in vars(hooks).values():
+        for regex in (value if isinstance(value, tuple) else (value,)):
+            if isinstance(regex, hooks._RedirectAware):
+                monkeypatch.setattr(regex, "_compiled", {})
+                monkeypatch.setattr(regex, "_last", (None, regex._plain))
+                monkeypatch.setattr(regex, "_plain", re.compile(regex._build(hooks._START, hooks._EXPANSION_START),
+                                                                regex._flags))
+    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}}) == expected
+
+
 def _a_gitignore_pattern_matches(pattern, path):
     anchored = pattern.startswith("./")
     body = pattern[2:] if anchored else pattern
