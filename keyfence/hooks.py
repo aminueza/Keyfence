@@ -861,9 +861,12 @@ _ALL_QUOTED = re.compile(r"(?:\$'(?:\\.|[^'\\])*'|'[^']*'|\"(?:\\.|[^\"\\])*\")+
 _WORD_PARTS = re.compile(r"[=,:]+")
 _ASSIGNMENT = re.compile(r"[A-Za-z_]\w*=")
 _SEARCH_DEPTH = 3
-_WRAPPER_WORDS = frozenset(("sudo", "doas", "env", "command", "builtin", "eval", "exec", "time",
-                            "nice", "nohup", "xargs", "timeout", "stdbuf", "aws-vault", "sh",
-                            "bash", "zsh", "dash", "ksh"))
+_SCRIPT_HEADS = frozenset(("sh", "bash", "zsh", "dash", "ksh"))
+_WRAPPER_WORDS = frozenset(("sudo", "doas", "env", "command", "builtin", "eval", "exec",
+                            "time", "nice", "nohup", "xargs", "timeout", "stdbuf", "aws-vault"))
+_SED_E_ADDRESS = "0123456789$!,~+-"
+_SED_ADDRESS_FLAGS = "IM"
+_SED_GAP = " \t{"
 _TEXT_COMMANDS = frozenset(("echo", "printf", "sed", "awk", "gawk", "mawk", "nawk"))
 _HOLDING_HEADS = _TEXT_COMMANDS | frozenset(("cd", "true", "false", ":", "sudo", "nice", "nohup", "time"))
 _LITERAL_QUOTED = re.compile(r"(?:'[^']*'|\"[^\"\\$`]*\")+")
@@ -1165,14 +1168,62 @@ def globs_naming_sensitive(command: str, bare_names: bool = False) -> list[str]:
     return found
 
 
+def _rescan_script(script: list[str] | None, bare_names: bool, found: list[str], budget: _Budget,
+                   depth: int, held: _Held) -> None:
+    if script and depth < _SEARCH_DEPTH:
+        _scan_for_globs(" ".join(script), bare_names, found, budget, depth + 1, held)
+
+
+def _sed_e_texts(script: str) -> list[str]:
+    texts = []
+    for line in script.split("\n"):
+        at = 0
+        while at < len(line):
+            while at < len(line) and line[at] in _SED_GAP:
+                at += 1
+            if at >= len(line):
+                break
+            char = line[at]
+            if char in _SED_E_ADDRESS:
+                at += 1
+                continue
+            if char in "/\\":
+                delimiter = line[at + 1:at + 2] if char == "\\" else char
+                if not delimiter:
+                    break
+                end = at + (2 if char == "\\" else 1)
+                while end < len(line) and line[end] != delimiter:
+                    end += 2 if line[end] == "\\" else 1
+                if end >= len(line):
+                    break
+                at = end + 1
+                while at < len(line) and line[at] in _SED_ADDRESS_FLAGS:
+                    at += 1
+                continue
+            if char == "e":
+                text = line[at + 1:].strip()
+                if text:
+                    texts.append(text)
+                break
+            end = line.find(";", at)
+            if end == -1:
+                break
+            at = end + 1
+    return texts
+
+
 def _scan_for_globs(masked: str, bare_names: bool, found: list[str], budget: _Budget, depth: int,
                     held: _Held) -> None:
     at_start = True
+    wrapped_by_path = False
     git_next = False
     redirect = ""
     search: _SearchArgs | None = None
     text_args: _TextArgs | None = None
     heredocs: list[tuple[str, bool]] = []
+    script: list[str] | None = None
+    shell_state = ""
+    sed_script = False
     position = 0
     while position < len(masked):
         token = _SHELL_TOKEN.match(masked, position)
@@ -1181,7 +1232,9 @@ def _scan_for_globs(masked: str, bare_names: bool, found: list[str], budget: _Bu
         if kind == "cut":
             if token.group() == "`":
                 held.unsafe = True
-            at_start, git_next, redirect, search, text_args = True, False, "", None, None
+            _rescan_script(script, bare_names, found, budget, depth, held)
+            at_start, wrapped_by_path, git_next, redirect, search, text_args = True, False, False, "", None, None
+            script, shell_state, sed_script = None, "", False
             if token.group() == "\n" and heredocs:
                 position = _scan_heredoc_bodies(masked, position, heredocs, bare_names, found, budget, held)
             continue
@@ -1196,6 +1249,8 @@ def _scan_for_globs(masked: str, bare_names: bool, found: list[str], budget: _Bu
             held.unsafe = True
         if depth < _SEARCH_DEPTH and '"' in raw and ("$(" in raw or "`" in raw):
             _scan_for_globs(raw.replace('"', " "), bare_names, found, budget, depth + 1, held)
+        if script is not None:
+            script.append(text)
         if redirect:
             if redirect == "<<" and depth < _SEARCH_DEPTH:
                 delimiter = text
@@ -1203,6 +1258,18 @@ def _scan_for_globs(masked: str, bare_names: bool, found: list[str], budget: _Bu
             redirect = ""
         elif bare_names:
             pass
+        elif shell_state:
+            at_start = False
+            if text.startswith("-") or text.startswith("+"):
+                if "c" in text[1:] and not text.startswith("--"):
+                    shell_state = "command"
+                elif shell_state == "shell":
+                    shell_state = "option"
+            elif shell_state == "command":
+                _rescan_script([text], bare_names, found, budget, depth, held)
+                shell_state = ""
+            elif shell_state == "shell":
+                shell_state = ""
         elif text_args:
             if (raw[0] in "'\"-" or not text_args.plain_args) and text_args.holds(raw, text):
                 held.words.append(text)
@@ -1224,22 +1291,35 @@ def _scan_for_globs(masked: str, bare_names: bool, found: list[str], budget: _Bu
             low = text.lower()
             if text != "$" and not _ASSIGNMENT.match(text) and low not in _HOLDING_HEADS:
                 held.unsafe = True
-            if low == "git":
+            if low == "git" and not wrapped_by_path:
                 git_next, at_start = True, False
                 continue
             if text == "$" or _ASSIGNMENT.match(text):
                 continue
-            at_start = low in _WRAPPER_WORDS
-            if low in _SEARCH_OPTIONS and low != "git":
+            if low in _SEARCH_OPTIONS and low != "git" and not wrapped_by_path:
                 search = _SearchArgs(low)
                 continue
+            name = low.rpartition("/")[2]
             if low in _TEXT_COMMANDS:
                 at_start = False
                 text_args = _TextArgs(low, held)
+                sed_script = low == "sed"
                 continue
+            at_start = name in _WRAPPER_WORDS
+            wrapped_by_path = at_start and "/" in text
+            if low == "eval":
+                script = []
+            elif name in _SCRIPT_HEADS:
+                shell_state = "shell"
+            sed_script = name == "sed"
         for part in _WORD_PARTS.split(text):
             if depth < _SEARCH_DEPTH and len(part) > 2 and part.startswith("-") and not part.startswith("--"):
                 _scan_for_globs(part[2:], bare_names, found, budget, depth + 1, held)
+            if sed_script and depth < _SEARCH_DEPTH:
+                unsafe = held.unsafe
+                for line in _sed_e_texts(part):
+                    _scan_for_globs(line, bare_names, found, budget, depth + 1, held)
+                held.unsafe = unsafe
             if not word_is_candidate(part, bare_names):
                 continue
             word = part
@@ -1248,6 +1328,7 @@ def _scan_for_globs(masked: str, bare_names: bool, found: list[str], budget: _Bu
                 word = word.replace(mark_open, opener).replace(mark_close, closer)
             if _glob_names_sensitive(word, budget):
                 found.append(word)
+    _rescan_script(script, bare_names, found, budget, depth, held)
 
 
 def word_is_candidate(word: str, bare_names: bool) -> bool:
