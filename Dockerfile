@@ -9,9 +9,11 @@ RUN groupadd --gid ${KEYFENCE_GID} keyfence \
 WORKDIR /app
 COPY requirements-docker.txt pyproject.toml README.md LICENSE /app/
 COPY keyfence/ /app/keyfence/
-RUN pip install --no-cache-dir --require-hashes -r /app/requirements-docker.txt \
+RUN pip install --no-cache-dir --require-hashes --no-deps -r /app/requirements-docker.txt \
   && pip install --no-cache-dir --no-deps --no-build-isolation /app \
-  && pip uninstall -y setuptools
+  && pip uninstall -y setuptools \
+  && pip check | grep -vx -e "No broken requirements found\." \
+    -e "mitmproxy [0-9.]* requires tornado, which is not installed\." | { ! grep . ; }
 
 COPY config.example.yaml /app/config.example.yaml
 COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
