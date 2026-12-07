@@ -1053,23 +1053,27 @@ def test_a_backslash_newline_in_an_ordinary_command_passes(command):
     assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}}) is None
 
 
+# The limit guards against a scan that grows with the square of the command, not against a
+# slow machine: the macOS runner under coverage took 7.0 s for the `((` rows, and the same
+# row takes 247 s on the commit before this branch.
 @pytest.mark.parametrize("piece", ["echo a \\\n", "x \\\r\n", "'a \\\n' ", '"a \\\n" ', "# c \\\n",
                                    "cat <<EOF\nx \\\nEOF\n", "((\\\n", "$((\\\n"])
 def test_a_100_kb_command_of_continued_lines_is_decided_quickly(piece):
     command = piece * (100_000 // len(piece)) + "\ngh auth token"
     started = time.perf_counter()
     reason = hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
-    assert time.perf_counter() - started < 4
+    assert time.perf_counter() - started < 30
     assert reason and "keyfence blocked" in reason
 
 
+# The same limit and the same reason as the Bash test above.
 @pytest.mark.parametrize("piece", ["echo a \\\nb `\n", "x \\\r\ny `\r\n", "'a \\\nb `\n' ", '"a \\\nb `\n" ',
                                    "# c \\\n# d `\n", "cat <<EOF\nx \\\ny `\nEOF\n", "((`\n", "$((`\n"])
 def test_a_100_kb_powershell_command_of_continued_lines_is_decided_quickly(piece):
     command = piece * (100_000 // len(piece)) + "\ngh auth token"
     started = time.perf_counter()
     reason = hooks.decide({"tool_name": "PowerShell", "tool_input": {"command": command}})
-    assert time.perf_counter() - started < 4
+    assert time.perf_counter() - started < 30
     assert reason and "keyfence blocked" in reason
 
 
