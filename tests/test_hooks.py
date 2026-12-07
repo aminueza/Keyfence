@@ -88,13 +88,18 @@ def test_paths_in_command_reports_the_word_and_the_name_without_the_glob():
     assert hooks.paths_in_command("cat .env") == [".env"]
 
 
-# #381: `declare -p NAME` prints that variable's value; only the bare option was refused.
 @pytest.mark.parametrize("command", [
     "declare -p X",
     "declare -p X Y",
     "typeset -p X",
     "declare -px X",
-    "declare -x X",
+    "typeset -px X",
+    "declare X",
+    "typeset X",
+    "declare -f my_func; env",
+    "typeset -f fn | printenv",
+    "declare -x X; set",
+    "declare -f; env",
 ])
 def test_a_named_parameter_dump_is_refused(command):
     assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
@@ -108,6 +113,11 @@ def test_a_named_parameter_dump_is_refused(command):
     "typeset -f",
     "declare -x X=1",
     "export X=1",
+    "declare -x X",
+    "declare -a arr",
+    "declare -A map",
+    "declare -i n",
+    "typeset -r CONST",
 ])
 def test_a_function_listing_or_an_assignment_stays_allowed(command):
     assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}}) is None

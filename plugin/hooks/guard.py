@@ -82,7 +82,7 @@ _DUMP_END = r"\s*(?:[\"']\s*)?(?:$|[;&|)>`])"
 _DUMP_NAME_ARG = r"(?:[ \t]+[A-Za-z_]\w*)*"
 _DUMP_COMMANDS = re.compile(
     _START + r"(?:env|printenv|export(?:\s+-p)?|set|\"(?:env|printenv|set)\"|'(?:env|printenv|set)'|"
-    r"(?:declare|typeset)(?P<opts>(?:\s+-[A-Za-z]+)*)" + _DUMP_NAME_ARG + r")" + _DUMP_END,
+    + _DECLARE + r"(?P<names>" + _DUMP_NAME_ARG + r"))(?=" + _DUMP_END + r")",
     re.MULTILINE)
 _SECRET_VAR = r"[A-Za-z_]*(?:SECRET|TOKEN|KEY|PASSWORD|PASSWD|CREDENTIAL)[A-Za-z_]*"
 _SECRET_VAR_REF = re.compile(r"\$\{?" + _SECRET_VAR + r"\b", re.IGNORECASE)
@@ -1218,7 +1218,8 @@ def _secret_command(command: str, lines: list[int], ends: list[int]):
 
 def refusal_for_command(command: str) -> str | None:
     dump = [m for m in _DUMP_COMMANDS.finditer(command)
-            if not _FUNCTION_OPTION.search(m.group("opts") or "")]
+            if not _FUNCTION_OPTION.search(m.group("opts") or "")
+            and (not m.group("names") or not m.group("opts") or "p" in m.group("opts"))]
     ends = [m.end() for m in _SEGMENT_END.finditer(command)]
     if (dump or _PROC_ENVIRON.search(command) or _prints_a_named_variable(command, ends)
             or ("env" in command and _OPTION_DUMPS.search(command))):
