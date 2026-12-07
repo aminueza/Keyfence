@@ -117,20 +117,45 @@ _WRAPPER_VALUE = rf"{_WRAPPER_WORD}|(?:ba|da|k|z)?sh\s+-\w*c\s+(?:{_WRAPPER_WORD
 _VALUE_END = r"(?:(?=\s+-)|(?!\s+-)(?<![;&|(`{])(?<!\bthen)(?<!\bdo)(?<!\belse))"
 
 
+_WRAPPER_COMMAND = r"(?:sudo|xargs|nohup|time|nice|exec)"
+_WRAPPER_OPTION = r"\s+-\S+"
+_WRAPPER_OPTION_VALUE = rf"\s+(?!{_WRAPPER_VALUE})[^-\s]\S*{_VALUE_END}"
+_SHELL = r"(?:ba|da|k|z)?sh"
+_SHELL_OPTION = r"-\S+\s+"
+_SHELL_COMMAND = r"-\w*c\s+"
+_ASSIGNMENT_PREFIX = rf"[A-Za-z_]\w*={_ASSIGNMENT_VALUE}"
+_ENV_SPLIT = r"\s+(?:-S\s*|--split-string[=\s])[\"']"
+_AWS_VAULT_EXEC = r"aws-vault\s+exec\s+"
+_AWS_VAULT_WORD = rf"(?!--[^\S\n])(?!{_PREFIX_WORD}(?![\w-])|{_REDIRECT_HEAD})\S+[^\S\n]+"
+_REDIRECT_OPTION_VALUE = rf"\s+(?!\d+[<>]|{_WRAPPER_VALUE})[^-\s<>&]\S*{_VALUE_END}"
+
+
+def _env_prefix(body):
+    return (rf"env(?=(?P<kf_env>(?:\s+-[uC]\s+\S+|\s+--(?:unset|chdir)(?:[=\s]\S+)?"
+            rf"|\s+--(?!split-string\b)[\w-]+(?:=\S*)?|\s+-(?!S\b)\w+|\s+{body('env')})*))(?P=kf_env)")
+
+
+def _runner_prefixes(body):
+    return (rf"timeout(?=(?P<kf_timeout>(?:\s+\d+(?:\.\d+)?[smhd]?(?![<>])|\s+-s\s+\S+"
+            rf"|\s+--(?:signal|kill-after)(?:[=\s]\S+)?|\s+{_LONG_OPTION}|\s+-\w+|\s+--(?=\s)"
+            rf"|\s+{body('timeout')})*))(?P=kf_timeout)",
+            rf"doas(?=(?P<kf_doas>(?:\s+-[aCu]\s+\S+|\s+{_LONG_OPTION}|\s+-\w+|\s+{body('doas')})*))(?P=kf_doas)",
+            rf"stdbuf(?=(?P<kf_stdbuf>(?:\s+-[oie]\s+\S+|\s+--(?:input|output|error)(?:[=\s]\S+)?"
+            rf"|\s+{_LONG_OPTION}|\s+-\w+|\s+{body('stdbuf')})*))(?P=kf_stdbuf)")
+
+
 def _prefix_unit(body):
+    timeout, doas, stdbuf = _runner_prefixes(body)
     return (
-        rf"(?:sudo|xargs|nohup|time|nice|exec)(?:\s+-\S+(?:\s+(?!{_WRAPPER_VALUE})[^-\s]\S*{_VALUE_END})?)*[^\S\n]+"
+        rf"{_WRAPPER_COMMAND}(?:{_WRAPPER_OPTION}(?:{_WRAPPER_OPTION_VALUE})?)*[^\S\n]+"
         rf"|(?:command(?:\s+-p)?|builtin|eval)\s+|"
-        rf"(?:ba|da|k|z)?sh\s+(?:-\S+\s+)*-\w*c\s+[\"']?|[A-Za-z_]\w*={_ASSIGNMENT_VALUE}\s+"
-        rf"|env(?=(?P<kf_env>(?:\s+-[uC]\s+\S+|\s+--(?:unset|chdir)(?:[=\s]\S+)?|\s+--(?!split-string\b)[\w-]+(?:=\S*)?"
-        rf"|\s+-(?!S\b)\w+|\s+{body('env')})*))(?P=kf_env)(?:\s+--)?(?:\s+|\s+(?:-S\s*|--split-string[=\s])[\"'])"
-        rf"|timeout(?=(?P<kf_timeout>(?:\s+\d+(?:\.\d+)?[smhd]?(?![<>])|\s+-s\s+\S+|\s+--(?:signal|kill-after)(?:[=\s]\S+)?"
-        rf"|\s+{_LONG_OPTION}|\s+-\w+|\s+--(?=\s)|\s+{body('timeout')})*))(?P=kf_timeout)(?:\s+--)?\s+"
-        rf"|doas(?=(?P<kf_doas>(?:\s+-[aCu]\s+\S+|\s+{_LONG_OPTION}|\s+-\w+|\s+{body('doas')})*))(?P=kf_doas)(?:\s+--)?\s+"
-        rf"|stdbuf(?=(?P<kf_stdbuf>(?:\s+-[oie]\s+\S+|\s+--(?:input|output|error)(?:[=\s]\S+)?"
-        rf"|\s+{_LONG_OPTION}|\s+-\w+|\s+{body('stdbuf')})*))(?P=kf_stdbuf)(?:\s+--)?\s+"
-        rf"|aws-vault\s+exec\s+(?:(?!--[^\S\n])(?!{_PREFIX_WORD}(?![\w-])|{_REDIRECT_HEAD})\S+[^\S\n]+){{0,{_AWS_VAULT_WORDS}}}"
-        rf"(?:--[^\S\n]+)?|{body('prefix')}[^\S\n]+(?:-\S+(?:\s+(?!\d+[<>]|{_WRAPPER_VALUE})[^-\s<>&]\S*{_VALUE_END})?[^\S\n]+)*")
+        rf"{_SHELL}\s+(?:{_SHELL_OPTION})*{_SHELL_COMMAND}[\"']?|{_ASSIGNMENT_PREFIX}\s+"
+        rf"|{_env_prefix(body)}(?:\s+--)?(?:\s+|{_ENV_SPLIT})"
+        rf"|{timeout}(?:\s+--)?\s+"
+        rf"|{doas}(?:\s+--)?\s+"
+        rf"|{stdbuf}(?:\s+--)?\s+"
+        rf"|{_AWS_VAULT_EXEC}(?:{_AWS_VAULT_WORD}){{0,{_AWS_VAULT_WORDS}}}"
+        rf"(?:--[^\S\n]+)?|{body('prefix')}[^\S\n]+(?:-\S+(?:{_REDIRECT_OPTION_VALUE})?[^\S\n]+)*")
 
 
 def _redirects_for(names):
@@ -139,11 +164,15 @@ def _redirects_for(names):
     return body
 
 
+_HEAD_PATH = r"(?:(?:/[\w.-]+)+/)?"
+_ANCHOR_WORD = r"\b(?:then|do|else)\b"
+
+
 def _starts(body):
-    start_body = r"[^\S\n]*" + _WRAPPER_PATH + rf"(?:{_prefix_unit(body)})*" + r"(?:(?:/[\w.-]+)+/)?"
+    start_body = r"[^\S\n]*" + _WRAPPER_PATH + rf"(?:{_prefix_unit(body)})*" + _HEAD_PATH
     separators = r"(?:^|[;(`{]|" + _PIPE_SEPARATOR + "|" + _AMPERSAND_SEPARATOR + "|"
-    return (separators + r"\b(?:then|do|else)\b)" + start_body,
-            separators + r"(?<!\$)\b(?:then|do|else)\b)" + start_body)
+    return (separators + _ANCHOR_WORD + ")" + start_body,
+            separators + r"(?<!\$)" + _ANCHOR_WORD + ")" + start_body)
 
 
 _START, _EXPANSION_START = _starts(_redirect_body)
@@ -159,19 +188,31 @@ class _RedirectAware:
         self._plain = re.compile(build(*_PLAIN_STARTS), flags)
         self._compiled = {}
         self._last = (None, self._plain)
+        self._head = None
+
+    def names(self, text) -> frozenset:
+        if ("<" in text or ">" in text) and (self._needs is None or self._needs(text)):
+            lower = text.lower()
+            return frozenset(("prefix",) + tuple(name for name in _OPTION_WRAPPERS if name in lower))
+        return frozenset()
 
     def _for(self, text):
         if self._last[0] is text:
             return self._last[1]
         regex = self._plain
-        if ("<" in text or ">" in text) and (self._needs is None or self._needs(text)):
-            lower = text.lower()
-            names = frozenset(("prefix",) + tuple(name for name in _OPTION_WRAPPERS if name in lower))
+        names = self.names(text)
+        if names:
             if names not in self._compiled:
                 self._compiled[names] = re.compile(self._build(*_starts(_redirects_for(names))), self._flags)
             regex = self._compiled[names]
         self._last = (text, regex)
         return regex
+
+    def head(self) -> tuple[bool, re.Pattern]:
+        if self._head is None:
+            pattern = self._build("\x00", "\x01")
+            self._head = (pattern.startswith("\x01"), re.compile(pattern[1:], self._flags))
+        return self._head
 
     def search(self, text, *bounds):
         return self._for(text).search(text, *bounds)
@@ -181,6 +222,240 @@ class _RedirectAware:
 
     def finditer(self, text):
         return self._for(text).finditer(text)
+
+
+_CHAIN_SCAN_LENGTH = 1000
+_CHAIN_SEPARATORS = re.compile(r"[;(`{\n]|" + _PIPE_SEPARATOR + "|" + _AMPERSAND_SEPARATOR)
+_CHAIN_PREFIX_NAMES = ("assignment", "wrapper", "command", "builtin", "shell", "env", "runner", "aws_vault", "redirect")
+_CHAIN_KEYWORDS = {
+    "wrapper": ("sudo", "xargs", "nohup", "time", "nice", "exec"), "command": ("command",),
+    "builtin": ("builtin", "eval"), "shell": ("bash", "dash", "ksh", "zsh", "sh"), "env": ("env",),
+    "runner": ("timeout", "doas", "stdbuf"), "aws_vault": ("aws-vault",),
+}
+_CHAIN_FIRST = {first: ("assignment", *(name for name, words in _CHAIN_KEYWORDS.items()
+                                        if any(word.startswith(first) for word in words)))
+                for first in string.ascii_lowercase + "_"}
+_CHAIN_FIRST.update((first, ("redirect",)) for first in string.digits + "{<>&")
+_CHAIN_PIECES: dict[tuple[int, frozenset], dict] = {}
+
+
+def _chain_pieces(flags: int, names: frozenset) -> dict:
+    pieces = _CHAIN_PIECES.get((flags, names))
+    if pieces is None:
+        body = _redirects_for(names)
+        sources = {
+            "blanks": r"[^\S\n]+", "spaces": r"\s+", "segment": r"[\w.-]+", "anchor": _ANCHOR_WORD,
+            "wrapper": _WRAPPER_COMMAND, "option": _WRAPPER_OPTION, "value": _WRAPPER_OPTION_VALUE,
+            "command": r"command", "dash_p": r"\s+-p", "builtin": r"(?:builtin|eval)",
+            "shell": _SHELL, "shell_option": _SHELL_OPTION, "shell_command": _SHELL_COMMAND,
+            "assignment": _ASSIGNMENT_PREFIX, "env": _env_prefix(body), "env_split": _ENV_SPLIT,
+            "dashes": r"\s+--", "runner": "|".join(_runner_prefixes(body)), "aws_vault": _AWS_VAULT_EXEC,
+            "vault_word": _AWS_VAULT_WORD, "vault_dashes": r"--[^\S\n]+",
+            "redirect": body("prefix") + r"[^\S\n]+", "redirect_option": r"-\S+",
+            "redirect_value": _REDIRECT_OPTION_VALUE,
+        }
+        pieces = _CHAIN_PIECES[(flags, names)] = {name: re.compile(source, flags) for name, source in sources.items()}
+    return pieces
+
+
+class _ChainGraph:
+    def __init__(self, text: str, pieces: dict):
+        self.text = text
+        self.pieces = pieces
+        self.entries: dict[bool, dict[int, list]] = {False: {}, True: {}}
+        self.links: dict = {}
+        self.parents: dict = {}
+        self.heads: dict[bool, list] = {}
+        for start, after, expansion in self._starts():
+            nodes = self._entry(after)
+            self.entries[False].setdefault(start, []).extend(nodes)
+            if expansion:
+                self.entries[True].setdefault(start, []).extend(nodes)
+        stack = [node for nodes in self.entries[False].values() for node in nodes]
+        seen = self.links
+        parents = self.parents
+        while stack:
+            node = stack.pop()
+            if node not in seen:
+                links = seen[node] = self._links(node)
+                for link in links:
+                    parents.setdefault(link, []).append(node)
+                stack.extend(links)
+
+    def _starts(self):
+        text = self.text
+        yield 0, 0, True
+        for match in _CHAIN_SEPARATORS.finditer(text):
+            if match.group() == "\n":
+                yield match.end(), match.end(), True
+            else:
+                yield match.start(), match.end(), True
+        for match in self.pieces["anchor"].finditer(text):
+            yield match.start(), match.end(), match.start() == 0 or text[match.start() - 1] != "$"
+
+    def _entry(self, after: int) -> list:
+        blanks = self.pieces["blanks"].match(self.text, after)
+        position = blanks.end() if blanks else after
+        if self.text.startswith("/", position):
+            return [position, ("wrapper_path", position)]
+        return [position]
+
+    def _after_space(self, position: int, links: list) -> None:
+        space = self.pieces["spaces"].match(self.text, position)
+        if space:
+            links.append(space.end())
+
+    def _with_dashes(self, position: int) -> list[int]:
+        dashes = self.pieces["dashes"].match(self.text, position)
+        return [position, dashes.end()] if dashes else [position]
+
+    def _next_slash(self, slash: int) -> int:
+        segment = self.pieces["segment"].match(self.text, slash + 1)
+        if segment and self.text.startswith("/", segment.end()):
+            return segment.end()
+        return -1
+
+    def _prefix(self, name: str, end: int, links: list) -> None:
+        text = self.text
+        pieces = self.pieces
+        if name in ("assignment", "builtin"):
+            self._after_space(end, links)
+        elif name == "wrapper":
+            links.append(("wrapper", end, False))
+        elif name == "command":
+            self._after_space(end, links)
+            if dash_p := pieces["dash_p"].match(text, end):
+                self._after_space(dash_p.end(), links)
+        elif name == "shell":
+            if space := pieces["spaces"].match(text, end):
+                links.append(("shell", space.end()))
+        elif name == "aws_vault":
+            links.append(("vault", end, 0))
+        elif name == "redirect":
+            links.append(("redirect", end))
+        else:
+            for position in self._with_dashes(end):
+                self._after_space(position, links)
+                if name == "env" and (split := pieces["env_split"].match(text, position)):
+                    links.append(split.end())
+
+    def _links(self, node) -> list:
+        text = self.text
+        pieces = self.pieces
+        links: list = []
+        if isinstance(node, int):
+            first = text[node:node + 1]
+            if first == "/":
+                links.append(("head_path", node))
+            for name in _CHAIN_FIRST.get(first.lower(), ()) if first.isascii() else _CHAIN_PREFIX_NAMES:
+                if match := pieces[name].match(text, node):
+                    self._prefix(name, match.end(), links)
+        elif node[0] == "wrapper_path":
+            links.append(node[1] + 1)
+            if (slash := self._next_slash(node[1])) >= 0:
+                links.append(("wrapper_path", slash))
+        elif node[0] == "head_path":
+            if (slash := self._next_slash(node[1])) >= 0:
+                links.append(("head", slash + 1))
+                links.append(("head_path", slash))
+        elif node[0] == "wrapper":
+            _kind, position, after_option = node
+            if match := pieces["option"].match(text, position):
+                links.append(("wrapper", match.end(), True))
+            if after_option and (match := pieces["value"].match(text, position)):
+                links.append(("wrapper", match.end(), False))
+            if match := pieces["blanks"].match(text, position):
+                links.append(match.end())
+        elif node[0] == "shell":
+            position = node[1]
+            if match := pieces["shell_command"].match(text, position):
+                links.append(match.end())
+                if text.startswith(("\"", "'"), match.end()):
+                    links.append(match.end() + 1)
+            if match := pieces["shell_option"].match(text, position):
+                links.append(("shell", match.end()))
+        elif node[0] == "redirect":
+            position = node[1]
+            links.append(position)
+            if option := pieces["redirect_option"].match(text, position):
+                ends = [option.end()]
+                if value := pieces["redirect_value"].match(text, option.end()):
+                    ends.append(value.end())
+                for end in ends:
+                    if blanks := pieces["blanks"].match(text, end):
+                        links.append(("redirect", blanks.end()))
+        elif node[0] == "vault":
+            _kind, position, words = node
+            links.append(position)
+            if match := pieces["vault_dashes"].match(text, position):
+                links.append(match.end())
+            if words < _AWS_VAULT_WORDS and (match := pieces["vault_word"].match(text, position)):
+                links.append(("vault", match.end(), words + 1))
+        return links
+
+    def _heads(self, expansion: bool) -> list:
+        heads = self.heads.get(expansion)
+        if heads is None:
+            found: object = self.links
+            if expansion and len(self.entries[True]) < len(self.entries[False]):
+                found = set()
+                stack = [node for nodes in self.entries[True].values() for node in nodes]
+                while stack:
+                    node = stack.pop()
+                    if node not in found:
+                        found.add(node)
+                        stack.extend(self.links[node])
+            heads = self.heads[expansion] = [
+                (node if isinstance(node, int) else node[1], node) for node in found
+                if isinstance(node, int) or node[0] == "head"]
+        return heads
+
+    def starts_reaching(self, expansion: bool, head) -> list[int]:
+        match = head.match
+        text = self.text
+        stack = [node for position, node in self._heads(expansion) if match(text, position)]
+        reached = set()
+        while stack:
+            node = stack.pop()
+            if node not in reached:
+                reached.add(node)
+                stack.extend(self.parents.get(node, ()))
+        return sorted(start for start, nodes in self.entries[expansion].items() if not reached.isdisjoint(nodes))
+
+
+class _Chains:
+    def __init__(self, text: str, scan: bool | None = None):
+        self.text = text
+        self.scan = len(text) > _CHAIN_SCAN_LENGTH if scan is None else scan
+        self._graphs: dict[tuple[int, frozenset], _ChainGraph] = {}
+        self._starts: dict[int, list[int]] = {}
+
+    def _starts_for(self, rule: _RedirectAware) -> list[int]:
+        starts = self._starts.get(id(rule))
+        if starts is None:
+            key = (rule._flags & re.IGNORECASE, rule.names(self.text))
+            graph = self._graphs.get(key)
+            if graph is None:
+                graph = self._graphs[key] = _ChainGraph(self.text, _chain_pieces(*key))
+            starts = self._starts[id(rule)] = graph.starts_reaching(*rule.head())
+        return starts
+
+    def search(self, rule: _RedirectAware, position: int = 0):
+        regex = rule._for(self.text)
+        if not self.scan:
+            return regex.search(self.text, position)
+        starts = self._starts_for(rule)
+        for index in range(bisect.bisect_left(starts, position), len(starts)):
+            match = regex.match(self.text, starts[index])
+            if match:
+                return match
+        return None
+
+    def finditer(self, rule: _RedirectAware):
+        position = 0
+        while match := self.search(rule, position):
+            yield match
+            position = match.end()
 
 
 _DECLARE = r"(?:declare|typeset)(?P<opts>(?:\s+-[A-Za-z]+)*)"
@@ -282,10 +557,10 @@ _EXPANDED_COMMANDS = (
     _RedirectAware(lambda _start, expansion: _expanded_start(expansion, "hid") + r"(?P<cmd>" + _SECRET_TAIL + r")\b",
                    re.IGNORECASE | re.MULTILINE),
 )
-def _expansion_matches(command: str) -> list:
-    if "$" not in command and "`" not in command:
+def _expansion_matches(chains: _Chains) -> list:
+    if "$" not in chains.text and "`" not in chains.text:
         return []
-    found = [match for regex in _EXPANDED_COMMANDS for match in regex.finditer(command)]
+    found = [match for regex in _EXPANDED_COMMANDS for match in chains.finditer(regex)]
     found.sort(key=lambda match: match.start())
     return found
 _READING = _RedirectAware(lambda start, _expansion: start + r"\Z", re.IGNORECASE | re.MULTILINE)
@@ -1538,7 +1813,7 @@ _SHORT_OPTION_WITH_T = re.compile(r"[\s\"']-[a-su-z]*t", re.IGNORECASE)
 def _shows_the_gh_token(segments: list[str]) -> bool:
     for segment in segments:
         if _SHORT_OPTION_WITH_T.search(segment):
-            status = _GH_AUTH_STATUS.search(segment)
+            status = _Chains(segment).search(_GH_AUTH_STATUS)
             if status and _SHORT_OPTION_WITH_T.search(segment, status.end()):
                 return True
     return False
@@ -1570,10 +1845,10 @@ def _line_end(lines: list[int], start: int, length: int) -> int:
     return lines[index] if index < len(lines) else length
 
 
-def _prints_a_named_variable(command: str, ends: list[int]) -> bool:
+def _prints_a_named_variable(command: str, ends: list[int], chains: _Chains) -> bool:
     length = len(command)
     refs = [m.start() for m in _SECRET_VAR_REF.finditer(command)]
-    for match in _heads(_NAMED_DUMP, command, use_end=True):
+    for match in chains.finditer(_NAMED_DUMP):
         if not match.group("echo"):
             return True
         if _PRINTENV_NAME.search(command, match.start(), match.end()):
@@ -1634,7 +1909,7 @@ def _comment_starts(command: str, ends: list[int], restart: bool) -> tuple[list[
     return positions, unbalanced
 
 
-def _secret_command(command: str, lines: list[int], ends: list[int]):
+def _secret_command(command: str, lines: list[int], ends: list[int], chains: _Chains):
     length = len(command)
     tails = {name: [m.start() for m in tail.finditer(command)] for name, tail in _TAIL_OF_HEAD.items()}
     only_names = [m.start() for m in _ONLY_NAMES.finditer(command)]
@@ -1671,11 +1946,11 @@ def _secret_command(command: str, lines: list[int], ends: list[int]):
     starts: list[int] = []
     readings = 0
     anchors = [m.start() for m in _ANCHOR.finditer(command)]
-    extra = _expansion_matches(command)
+    extra = _expansion_matches(chains)
     position = 0
     at = 0
     while True:
-        match = _SECRET_COMMANDS.search(command, position)
+        match = chains.search(_SECRET_COMMANDS, position)
         while at < len(extra) and (match is None or extra[at].start() < match.start()):
             match = extra[at]
             at += 1
@@ -1713,18 +1988,19 @@ def _secret_command(command: str, lines: list[int], ends: list[int]):
 
 
 def refusal_for_command(command: str) -> str | None:
-    dump = [m for m in _DUMP_COMMANDS.finditer(command)
+    chains = _Chains(command)
+    dump = [m for m in chains.finditer(_DUMP_COMMANDS)
             if not _FUNCTION_OPTION.search(m.group("opts") or "")
             and (not m.group("names") or not m.group("opts") or "p" in m.group("opts"))]
     ends = [m.end() for m in _SEGMENT_END.finditer(command)]
-    if (dump or _PROC_ENVIRON.search(command) or _prints_a_named_variable(command, ends)
-            or ("env" in command and _OPTION_DUMPS.search(command))):
+    if (dump or _PROC_ENVIRON.search(command) or _prints_a_named_variable(command, ends, chains)
+            or ("env" in command and chains.search(_OPTION_DUMPS))):
         return "it prints environment variables that hold the secrets keyfence protects"
     if _shows_the_gh_token(_SEGMENT_END.split(command)):
         return "`gh auth status -t` prints secret values"
     if _op_item_get_as_json(command):
         return "`OP_FORMAT=json op item get` prints secret values"
-    m = _secret_command(command, [m.start() for m in _NEWLINE.finditer(command)], ends)
+    m = _secret_command(command, [m.start() for m in _NEWLINE.finditer(command)], ends, chains)
     if m:
         if m.groupdict().get("exp"):
             return (f"behind the expansion `{m.group('exp')}` is `{m.group('cmd')}`, which prints "
@@ -1738,10 +2014,10 @@ def refusal_for_command(command: str) -> str | None:
         resolved = _resolve_assignments(command)
         if resolved != command:
             m = _secret_command(resolved, [m.start() for m in _NEWLINE.finditer(resolved)],
-                                [m.end() for m in _SEGMENT_END.finditer(resolved)])
+                                [m.end() for m in _SEGMENT_END.finditer(resolved)], _Chains(resolved))
             if m:
                 return f"`{m.group('cmd')}` prints secret values, and an expansion in it is set to that"
-    m = _UNCHECKED_COMMANDS.search(command)
+    m = chains.search(_UNCHECKED_COMMANDS)
     if m and m.group("kf_long") is not None:
         return (f"a `NAME=value` word or a redirect target in it holds more than {_VALUE_ANCHOR_LIMIT} of "
                 "`{`, `${ }`, `( )`, a backtick, a redirect, a `$` keyfence cannot read or an escaped "

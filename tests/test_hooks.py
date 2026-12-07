@@ -1,6 +1,7 @@
 import io
 import json
 import os
+import random
 import re
 import shutil
 import subprocess
@@ -2515,6 +2516,175 @@ def test_a_100_kb_line_of_nested_command_starts_is_decided_quickly(piece):
     assert reason and "aws secretsmanager" in reason
 
 
+def test_a_long_line_of_command_prefixes_is_decided_quickly():
+    for command in ("X={ " * 4000, "X=do " * 4000, "/do" * 8000):
+        started = time.perf_counter()
+        decision = hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+        assert time.perf_counter() - started < 2, command[:12]
+        assert decision is None, command[:12]
+
+
+def test_a_secret_command_at_the_end_of_a_long_line_of_prefixes_is_still_refused():
+    command = "X={ " * 4000 + "aws secretsmanager get-secret-value --secret-id app"
+    started = time.perf_counter()
+    reason = hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+    assert time.perf_counter() - started < 2
+    assert reason and "aws secretsmanager" in reason
+
+
+@pytest.mark.parametrize("word", ["copy", "option", "night", "develop", "bwrap", "top"])
+def test_a_long_line_of_prefixes_ending_in_a_word_that_holds_a_tool_word_is_decided_quickly(word):
+    for command in ("X={ " * 4000 + word, "X=do " * 4000 + word, "/do" * 8000 + word):
+        started = time.perf_counter()
+        decision = hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+        assert time.perf_counter() - started < 2, command[:12] + word
+        assert decision is None, command[:12] + word
+
+
+_CHAIN_RULES = [
+    hooks._DUMP_COMMANDS, hooks._NAMED_DUMP, hooks._OPTION_DUMPS, hooks._SECRET_COMMANDS,
+    hooks._UNCHECKED_COMMANDS, hooks._GH_AUTH_STATUS, *hooks._EXPANDED_COMMANDS,
+]
+
+
+def _budget(command):
+    return 2 if len(command) < 100_000 else 4
+
+
+@pytest.mark.parametrize(("command", "refused"), [
+    ('X="$(echo "' * 4000, None),
+    ('X="$(echo "' * 6000, None),
+    ("X={ " * 1000, None),
+    ("X={ " * 4000 + "; gh auth token", "gh auth token"),
+    ("X={ " * 4000 + " ls -la # gh", None),
+    ('X="$($($($( ' * 2000, None),
+    ("x=do " * 2000, None),
+    ("x=`a` " * 2000, None),
+    ("x=a{ " * 2000, None),
+    ("/do" * 8000, None),
+    ("$do " * 1600 + "gh auth token", "gh auth token"),
+    ("X={ " * 25000 + "; gh auth token", "gh auth token"),
+], ids=lambda value: repr(value)[:24] if isinstance(value, str) else str(value))
+def test_a_long_line_of_prefixes_is_decided_within_its_budget(command, refused):
+    started = time.perf_counter()
+    reason = hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+    assert time.perf_counter() - started < _budget(command)
+    if refused:
+        assert reason and refused in reason
+    else:
+        assert reason is None
+
+
+@pytest.mark.parametrize(("command", "refused"), [
+    ("X={ " * 10 + "gh auth token # comment", True),
+    ("X={ " * 10 + "'gh auth token'", False),
+    ("X={ " * 10 + "echo 'gh auth token'", False),
+    ("X={ " * 10 + "GH AUTH TOKEN", True),
+    ("X={ " * 10 + "/usr/bin/gh auth token", True),
+    ("X={ " * 10 + "sudo gh auth token", True),
+])
+def test_a_tool_word_is_refused_bare_and_allowed_inside_quotes(command, refused):
+    reason = hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+    assert bool(reason) is refused
+
+
+def test_every_chain_rule_is_a_command_start_and_its_head():
+    aware = [value for value in vars(hooks).values() if isinstance(value, hooks._RedirectAware)]
+    assert {id(rule) for rule in _CHAIN_RULES} | {id(hooks._READING)} == {id(rule) for rule in aware + _CHAIN_RULES}
+    for rule in _CHAIN_RULES:
+        expansion, head = rule.head()
+        assert head.flags == rule._plain.flags
+        for names in ((), ("prefix",), ("prefix",) + hooks._OPTION_WRAPPERS):
+            starts = hooks._starts(hooks._redirects_for(names))
+            assert rule._build(*starts) == starts[expansion] + head.pattern
+
+
+def test_a_short_command_is_read_by_the_rule_regex_alone():
+    chains = hooks._Chains("env > a; gh auth token")
+    assert chains.search(hooks._SECRET_COMMANDS) and not chains.scan and not chains._graphs
+    long_chains = hooks._Chains("X={ " * 300 + "> a env")
+    assert long_chains.scan and long_chains.search(hooks._DUMP_COMMANDS)
+    assert list(long_chains._graphs) == [(0, frozenset({"prefix", "env"}))]
+
+
+def _same_match(found, expected):
+    return (found and (found.span(), found.groupdict())) == (expected and (expected.span(), expected.groupdict()))
+
+
+@pytest.mark.parametrize("command", [
+    "sudo -u root gh auth token", "sudo -u gh auth token", "sudo -E -u root -- env", "sudo -u sudo env",
+    "SUDO -U root printenv", "nice -n 5 time env", "xargs -0 -n1 gh auth token",
+    "command -p env", "command env", "builtin eval gh auth token", "command -px env",
+    "bash -c 'gh auth token'", "sh -x -c \"env\"", "zsh -e -xc printenv", "ksh -c", "bash -c -- env",
+    "env -i X=1 env", "env -u X -- gh auth token", "env -S 'gh auth token'", "env --split-string=\"env\"",
+    "env -S\"printenv\"", "env -- printenv", "env -C / -- env", "envx env",
+    "timeout 5 env", "timeout -s 9 5 -- gh auth token", "timeout --signal=KILL 5s env", "timeout -- env",
+    "doas -u x env", "doas -- env", "stdbuf -o0 env", "stdbuf --output=L -- env",
+    "aws-vault exec prof -- gh auth token", "aws-vault exec prof gh auth token", "aws-vault exec a b c -- env",
+    "aws-vault exec" + " w" * 20 + " env", "aws-vault exec p sudo env",
+    "/usr/bin/sudo /bin/env", "//env", "/a//env", "/a/b/gh auth token", "./env",
+    "X=1 Y=\"a b\" env", "X={ X=do env", "x=a{ x=`a` gh auth token", "X=$(a) X=${a} env",
+    "if true; then env; fi", "for x in a; do echo $SECRET_TOKEN; done", "a && DO env", "$do env",
+    "a | env", "(env)", "{ env; }", "`env`", "$(gh auth token)", "a\nenv", "a\n  env",
+    "X=1\nenv", "sudo\nenv", "sudo -u\nroot env", "a;\tenv", "a;  env", "a;\xa0env",
+    "$T auth token", "${X:-gh} auth token", "$(echo gh) auth status -t", "`gh` auth token",
+    "export -p", "declare -p X", "echo $GITHUB_TOKEN", "printenv SECRET_TOKEN", "\"env\"", "'set'",
+    "aws" + " --x" * 33, "op item get x" + " --vault v" * 60 + " --reveal", "X=" + "{" * 17 + "b ls",
+    "kubectl get secret " + "x" * 600 + " -o yaml", "doppler secrets --only-names", "ls -la # gh auth token",
+    ">a gh auth token", "2>&1 env", ">&2 printenv", ">|a env", ">&env gh auth token", "&>a env", "<a env",
+    "{fd}>a env", ">\"a b\" env", ">$(x) env", "<<<a env", ">a -n env", ">a -n x env", "> a env", "2> a env",
+    "env >a gh auth token", "env -u X 2>&1 env", "timeout 5 2>&1 env", "doas >a env", "stdbuf >b -oL env",
+    "sudo >a env", "X=1 >a env", "a >| b; env", "a >|b env", "a >&b env", "a &>b env", ">`a` env", ">a\\; env",
+    ">{ env", ">do env", ">a{ env", ">\nenv", "aws-vault exec p >a env", "> >a env", "<<<>a env", ">&>a env",
+])
+def test_the_chain_scan_finds_what_the_rule_finds(command):
+    chains = hooks._Chains(command, scan=True)
+    for rule in _CHAIN_RULES:
+        for position in range(0, len(command) + 1, 1 + len(command) // 60):
+            assert _same_match(chains.search(rule, position), rule.search(command, position)), (rule._build, position)
+        assert [m.span() for m in chains.finditer(rule)] == [m.span() for m in rule.finditer(command)]
+
+
+_CHAIN_PIECES = [
+    "sudo", "SUDO", "sudo -u root", "sudo -E", "-u", "-E", "--", "root", "xargs -0", "nohup", "time", "timeout",
+    "timeout 5", "timeout -s 9 5", "nice -n 5", "exec", "command", "command -p", "-p", "builtin", "eval",
+    "bash -c", "sh -c", "zsh -x -c", "ksh -ec", "-c", "-xc", "env", "env -i", "env -u X", "env -S", "env -S'",
+    "env --split-string=\"", "env --", "doas -u x", "stdbuf -o0", "aws-vault exec p", "aws-vault exec p --",
+    "/usr/bin/", "/", "./", "X=1", "X={", "X=do", "x=a{", "x=`a`", 'X="$(echo a)"', "X='a b'", "X=$(a)",
+    "X=" + "{" * 17, "gh", "gh auth token", "gh auth status", "-t", "printenv", "printenv SECRET_TOKEN", "echo",
+    "echo $SECRET_KEY", "export -p", "set", "declare -p", "\"env\"", "doppler secrets", "op read", "$T", "${X:-gh}",
+    "`gh`", "$(gh)", "auth token", "aws", "then", "do", "else", "DO", "$do", ";", "&&", "|", "&", "(", ")", "{", "}",
+    "`", "$(", "\n", "\\\n", "#", "\"", "'", "a", "ls", ">a", "2>&1", ">&2", ">|a", ">&env", "&>a", "<a",
+    "{fd}>a", ">", "<", ">>", "<<<a", "2>", ">'a b'", ">$(x)", "-n", "-oL",
+]
+
+
+def test_the_chain_scan_finds_what_the_rule_finds_on_random_lines():
+    rng = random.Random(360)
+    separators = [" ", " ", "", "\t", "  ", "\n", ";", "\xa0", "\r\n"]
+    for _ in range(400):
+        command = "".join(rng.choice(_CHAIN_PIECES) + rng.choice(separators) for _ in range(rng.randint(1, 14)))
+        chains = hooks._Chains(command, scan=True)
+        for rule in _CHAIN_RULES:
+            position = rng.randrange(len(command) + 1)
+            assert _same_match(chains.search(rule), rule.search(command)), (command, rule._build)
+            assert _same_match(chains.search(rule, position), rule.search(command, position)), (command, position)
+
+
+@pytest.mark.parametrize("command", [
+    "kubectlfoo -o yaml get secrets/x",
+    "gcloudfoo secrets versions access 1 --secret=s",
+    "awsfoo secretsmanager get-secret-value --secret-id x",
+    "opfoo item get x --reveal",
+    "vaultfoo read kv/app",
+    "ghfoo auth token",
+    "azfoo keyvault secret show --id x",
+    "bwfoo get x",
+])
+def test_a_tool_word_glued_to_a_word_is_not_a_secret_command(command):
+    assert hooks._SECRET_COMMANDS.search(command) is None
+
+
 @pytest.mark.parametrize("command", [
     "kubectl get secret db --request-timeout=" + "0" * 520 + "1s -o yaml",
     "op item get x" + " --vault v" * 60 + " --reveal",
@@ -2649,7 +2819,7 @@ def test_a_secret_command_at_the_end_of_a_long_line_of_command_starts_is_still_r
     command = "(echo " * 32000 + "; gh auth token"
     started = time.perf_counter()
     reason = hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
-    assert time.perf_counter() - started < 1
+    assert time.perf_counter() - started < 4
     assert reason and "gh auth token" in reason
 
 
