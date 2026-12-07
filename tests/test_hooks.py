@@ -2,6 +2,7 @@ import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -297,6 +298,159 @@ def test_a_short_option_without_an_attached_glob_stays_allowed(command):
     assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}}) is None
 
 
+@pytest.mark.parametrize("command", [
+    "eval echo '$(cat .e*)'",
+    'eval "cat \\".e*\\""',
+    "bash -c 'cat id_*'",
+    "sh -c 'cat id_r*'",
+    "bash -c 'cat .npmr?'",
+    "bash -lc 'cat id_*'",
+    "bash -ce 'cat id_*'",
+    "bash -o pipefail -c 'cat id_*'",
+    "bash --norc -c 'cat id_*'",
+    "zsh -c 'cat id_*'",
+    "bash -c -x 'cat id_*'",
+    "bash -c -- 'cat id_*'",
+    "bash -O extglob -c 'cat id_*'",
+    "bash --rcfile x -c 'cat id_*'",
+    "bash +o posix -c 'cat id_*'",
+])
+def test_a_glob_in_a_word_that_a_shell_runs_again_is_refused(command):
+    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+
+
+@pytest.mark.parametrize("command", [
+    "cat '.e'nv",
+    "cat .e\\nv",
+    "cat $'\\056env'",
+    "cat $'\\x2eenv'",
+    "cat $'\\056'en*",
+    'cat ".e"nv',
+    "cat .e''nv",
+    "cat $'.env'",
+    "cat $'.env\\0x'",
+    "cat $'.env\\x00'",
+    "cat $'.env\\c@x'",
+    "cat $'.e\\0zz'nv",
+])
+def test_a_secret_file_name_split_by_quotes_or_escapes_is_refused(command):
+    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+
+
+@pytest.mark.parametrize("command", [
+    "bash x.sh grep -e id_* f",
+    "bash run.sh cat id_*",
+    "bash -c 'echo hi' grep -e id_* f",
+    "bash -o pipefail grep -e id_* f",
+    "bash --norc grep -e id_* f",
+    "bash run.sh --file=id_*",
+    "bash run.sh +file=id_*",
+    "bash --rcfile=id_* -c 'x'",
+])
+def test_a_glob_in_the_arguments_of_a_shell_head_is_refused(command):
+    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+
+
+@pytest.mark.parametrize("command", [
+    "/usr/bin/sudo grep -e id_* f",
+    "/usr/bin/env git grep -e id_*",
+])
+def test_a_wrapper_named_by_its_path_does_not_read_a_search_pattern(command):
+    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+
+
+def test_a_word_that_belongs_to_a_shell_script_file_is_read_as_a_word():
+    assert hooks.decide({"tool_name": "Bash",
+                         "tool_input": {"command": "bash run.sh -c 'cat id_*'"}}) is None
+
+
+@pytest.mark.parametrize("command", [
+    "/bin/sh -c 'cat id_*'",
+    "/bin/bash -c 'cat id_*'",
+    "/usr/bin/env bash -c 'cat id_*'",
+    "/usr/bin/sed '1e cat id_*' f",
+])
+def test_a_program_named_by_its_path_runs_the_word_again(command):
+    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+
+
+@pytest.mark.parametrize("command", [
+    'eval "$(ssh-agent -s)"',
+    "eval echo hello",
+    "bash -c 'make test'",
+    "sh -c 'echo hi'",
+    'bash -c \'echo "$0"\' \'cat id_*\'',
+    "bash script.sh",
+])
+def test_a_word_that_a_shell_runs_again_without_a_glob_stays_allowed(command):
+    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}}) is None
+
+
+@pytest.mark.parametrize("command", [
+    "sed '1e cat id_*' f",
+    "sed '1ecat id_*' f",
+    "sed '$e cat id_*' f",
+    "sed '1,3e cat id_*' f",
+    "sed '1~2e cat id_*' f",
+    "sed '/x/e cat id_*' f",
+    "sed '/x/!e cat id_*' f",
+    "sed '/x/Ie cat id_*' f",
+    "sed '/x/,+2e cat id_*' f",
+    "sed '\\%x%e cat id_*' f",
+    "sed '{1e cat id_*;}' f",
+    "sed 'N;e cat id_*' f",
+    "sed --expression='1e cat id_*' f",
+    "sed '1 e cat id_*' f",
+    "sed '1{e cat id_*;}' f",
+    "sed '/x/{e cat id_*;}' f",
+    "sed '/a\\/b/e cat id_*' f",
+    "sed '/x/Me cat id_*' f",
+    "sed '1e echo; cat id_*' f",
+    "sed '1{e cat id_*\n}' f",
+])
+def test_the_text_of_a_sed_e_command_is_read_as_a_command_line(command):
+    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+
+
+@pytest.mark.parametrize("command", [
+    "sed 's/x/y/' f",
+    "sed '1e' f",
+    "sed '/^e/!d' f",
+    "sed 'b end' f",
+    "sed '# e cat id_*' f",
+    "sed '1 w out.txt' f",
+    "sed 's/x/e y/' f",
+    "sed '/x/ge echo hi' f",
+    "sed '/x/pMe echo hi' f",
+])
+def test_a_sed_script_that_runs_no_command_stays_allowed(command):
+    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}}) is None
+
+
+def test_a_long_sed_script_is_read_quickly():
+    started = time.perf_counter()
+    for script in (";/" * 20000, "{/" * 20000, "e x\n" * 5000, "1" * 20000 + "e x", "/" * 20000):
+        hooks._sed_e_texts(script)
+    assert time.perf_counter() - started < 1
+
+
+def test_a_sed_script_of_unmatched_addresses_is_decided_quickly():
+    started = time.perf_counter()
+    hooks.decide({"tool_name": "Bash", "tool_input": {"command": "sed '" + "{/" * 20000 + "' f"}})
+    assert time.perf_counter() - started < 2
+
+
+@pytest.mark.parametrize("command", [
+    "cat '.env.example'",
+    "echo $'a\\tb'",
+    "printf '%s\\n' x",
+    "echo $'a\\0b'",
+    "printf $'%s\\0' x",
+])
+def test_a_quoted_ordinary_name_or_escape_stays_allowed(command):
+    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}}) is None
+
+
 def test_a_glob_that_reaches_an_ordinary_name_too_is_allowed():
     assert hooks.globs_naming_sensitive("cat .*") == []
     assert hooks.globs_naming_sensitive("cat *.*") == []
@@ -384,6 +538,8 @@ def test_a_long_heredoc_run_is_decided():
     "sudo sed -i 's/.e*//' f",
     "FOO=1 awk -F: '$1 ~ /id_*/ { print $2 }' f",
     "awk '/.e*/' f > out.txt",
+    "sed '/.e*/d' error.log",
+    "sed -n '/id_*/p' e1.txt",
 ])
 def test_a_quoted_text_word_of_a_text_command_is_not_read_as_a_file_glob(command):
     assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}}) is None
@@ -399,6 +555,7 @@ def test_a_quoted_text_word_of_a_text_command_is_not_read_as_a_file_glob(command
     "sed '1e cat .e*' f",
     "sed 's/^/cat .e*/e' f",
     "sed -e 's/a/b/' -e '1e cat .e*' f",
+    "sed '1e echo \".e*\"' f",
     "sed 's/x/cat .e*/' f | sh",
     "eval echo '.e*'",
     "echo 'cat .e*' > p; sh p",
@@ -1176,7 +1333,7 @@ def test_shell_syntax_before_a_backslash_newline_does_not_hide_it(command):
     ("cat <<EOF\nx \\\nEOF\ny \\\nz", "cat <<EOF\nx EOF\ny z"),
 ])
 def test_the_reading_without_unquoted_heredocs_still_keeps_a_quoted_heredoc_body(command, joined):
-    assert hooks._joined_lines(command, True, False) == joined
+    assert hooks._joined_lines(command, True, "\\", False) == joined
 
 
 @pytest.mark.parametrize("command, joined", [
@@ -1197,18 +1354,18 @@ def test_the_reading_without_unquoted_heredocs_still_keeps_a_quoted_heredoc_body
     ("(true)# x \\\ny", "(true)# x \\\ny"),
 ])
 def test_the_bash_reading_joins_lines_where_bash_joins_them(command, joined):
-    assert hooks._joined_lines(command, False) == joined
+    assert hooks._joined_lines(command, False, "\\") == joined
 
 
 def test_the_per_line_reading_starts_each_line_afresh():
     command = "echo '\nb' \\\nx \\\ny"
-    assert hooks._joined_lines(command, False) == "echo '\nb' x y"
-    assert hooks._joined_lines(command, True) == "echo '\nb' \\\nx y"
+    assert hooks._joined_lines(command, False, "\\") == "echo '\nb' x y"
+    assert hooks._joined_lines(command, True, "\\") == "echo '\nb' \\\nx y"
 
 
 def test_the_readings_of_a_command_with_a_backslash_newline():
     command = "echo '\nb' \\\nx\ncat <<EOF\n# c \\\nEOF\ny \\\r\nz 'q \\\nr'"
-    assert hooks._as_written_and_joined(command) == (
+    assert hooks._as_written_and_joined(command, hooks._JOINERS["bash"]) == (
         command,
         "echo '\nb' x\ncat <<EOF\n# c EOF\ny \\\r\nz 'q r'\n",
         "echo '\nb' \\\nx\ncat <<EOF\n# c EOF\ny \\\r\nz 'q r'\n",
@@ -1216,7 +1373,15 @@ def test_the_readings_of_a_command_with_a_backslash_newline():
         "echo '\nb' \\\nx\ncat <<EOF\n# c EOF\ny z 'q r'\n",
         "echo '\nb' \\\nx\ncat <<EOF\n# c \\\nEOF\ny z 'q \\\nr'",
     )
-    assert hooks._as_written_and_joined("gh auth token") == ("gh auth token",)
+    assert hooks._as_written_and_joined("gh auth token", hooks._JOINERS["bash"]) == ("gh auth token",)
+
+
+def test_the_readings_of_a_command_with_both_continuations():
+    command = "gh `\nauth \\\ntoken"
+    assert hooks._as_written_and_joined(command, hooks._JOINERS["powershell"]) == (
+        command, "gh `\nauth token", "gh auth \\\ntoken",
+    )
+    assert hooks._as_written_and_joined(command, hooks._JOINERS["bash"]) == (command, "gh `\nauth token")
 
 
 @pytest.mark.parametrize("command", ["gh \\\r\nauth token", "cat .e\\\r\nnv"])
@@ -1237,12 +1402,124 @@ def test_a_backslash_newline_in_an_ordinary_command_passes(command):
 
 
 @pytest.mark.parametrize("piece", ["echo a \\\n", "x \\\r\n", "'a \\\n' ", '"a \\\n" ', "# c \\\n",
-                                   "cat <<EOF\nx \\\nEOF\n"])
+                                   "cat <<EOF\nx \\\nEOF\n", "((\\\n", "$((\\\n"])
 def test_a_100_kb_command_of_continued_lines_is_decided_quickly(piece):
     command = piece * (100_000 // len(piece)) + "\ngh auth token"
     started = time.perf_counter()
     reason = hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
     assert time.perf_counter() - started < 4
+    assert reason and "keyfence blocked" in reason
+
+
+@pytest.mark.parametrize("piece", ["echo a \\\nb `\n", "x \\\r\ny `\r\n", "'a \\\nb `\n' ", '"a \\\nb `\n" ',
+                                   "# c \\\n# d `\n", "cat <<EOF\nx \\\ny `\nEOF\n", "((`\n", "$((`\n"])
+def test_a_100_kb_powershell_command_of_continued_lines_is_decided_quickly(piece):
+    command = piece * (100_000 // len(piece)) + "\ngh auth token"
+    started = time.perf_counter()
+    reason = hooks.decide({"tool_name": "PowerShell", "tool_input": {"command": command}})
+    assert time.perf_counter() - started < 4
+    assert reason and "keyfence blocked" in reason
+
+
+@pytest.mark.parametrize("tool", ["Bash", "PowerShell"])
+@pytest.mark.parametrize("joiner", ["\\", "`"])
+def test_nested_arithmetic_openers_across_continued_lines_are_decided_quickly(tool, joiner):
+    command = "((" + (joiner + "\n((") * 2200 + "))\ngh auth token"
+    started = time.perf_counter()
+    reason = hooks.decide({"tool_name": tool, "tool_input": {"command": command}})
+    assert time.perf_counter() - started < 2
+    assert reason and "keyfence blocked" in reason
+
+
+@pytest.mark.parametrize("command", [
+    "gh `\nauth token", "gh auth `\ntoken", "doppler `\nsecrets", "gh auth stat`\nus -t",
+    "echo hi && gh `\n  auth token", 'echo "$(gh `\nauth token)"',
+    "aws --region x `\nsecretsmanager get-secret-value --secret-id y", "kubectl get secret x `\n-o yaml",
+    "op `\nread op://v/i/f", "# c `\ngh `\nauth token",
+    "echo ''; gh `\nauth token", "Write-Host \"don't\"; gh `\nauth token",
+])
+def test_a_backtick_newline_does_not_hide_what_powershell_joins(command):
+    reason = hooks.decide({"tool_name": "PowerShell", "tool_input": {"command": command}})
+    assert reason and "keyfence blocked" in reason
+
+
+@pytest.mark.parametrize("command", ["gh `\r\nauth token", "gh auth `\r\ntoken", "Get-Content .e`\r\nnv"])
+def test_a_backtick_before_a_crlf_line_end_is_read_as_a_continuation_too(command):
+    reason = hooks.decide({"tool_name": "PowerShell", "tool_input": {"command": command}})
+    assert reason and "keyfence blocked" in reason
+
+
+def test_a_word_split_by_a_backtick_newline_is_refused():
+    reason = hooks.decide({"tool_name": "PowerShell", "tool_input": {"command": "Get-Content .e`\nnv"}})
+    assert reason and "keyfence blocked" in reason
+
+
+@pytest.mark.skipif(shutil.which("pwsh") is None, reason="pwsh is not on this machine")
+def test_pwsh_does_not_join_a_backtick_newline_inside_a_word(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".env").write_text("probe")
+
+    def read(command):
+        return subprocess.run(["pwsh", "-NoProfile", "-NonInteractive", "-Command", command],
+                              capture_output=True, text=True, timeout=60).stdout
+
+    assert "probe" in read("Get-Content .env")
+    assert "probe" not in read("Get-Content .e`\nnv")
+    assert "probe" not in read("Get-Content .e`\rnv")
+
+
+@pytest.mark.parametrize("command, joined", [
+    ("gh `\nauth token", "gh auth token"),
+    ("gh auth `\ntoken", "gh auth token"),
+    ("echo hi && gh `\n  auth token", "echo hi && gh   auth token"),
+    ("echo 'gh `\nauth token'", "echo 'gh `\nauth token'"),
+    ("# c `\ngh `\nauth token", "# c `\ngh auth token"),
+])
+def test_the_powershell_reading_joins_lines_where_powershell_joins_them(command, joined):
+    assert hooks._joined_lines(command, False, "`") == joined
+
+
+@pytest.mark.parametrize("command", [
+    "echo 'gh `\nauth token'", "Write-Output 'cat .e`\nnv'", "Write-Host 'see .e`\nnv docs'",
+    "gh ` auth token", "echo 'a `\nb' ` c", "echo 'gh ` auth token'",
+    "New-AzVm `\n-ResourceGroupName \"myResourceGroupVM\" `\n-Name \"myVM\"", "gh `\nauth status",
+    "Get-Content notes.md `\n  -ErrorAction Stop", "Get-Content .env.example `\n  -Raw", "docker build `\n  -t app .",
+    "Write-Host \"a`tb\"", "dotnet test `\n  --no-build", "docker run `\n  --rm `\n  -it ubuntu",
+    "Get-ChildItem `\n  -Recurse `\r\n  -Filter *.md", "'don''t'", "\"gh '`\nauth token'\"",
+    "@'\nhello `\nworld\n'@", "@\"\nhi $name `\n there\n\"@",
+])
+def test_a_backtick_newline_in_an_ordinary_powershell_command_passes(command):
+    assert hooks.decide({"tool_name": "PowerShell", "tool_input": {"command": command}}) is None
+
+
+@pytest.mark.parametrize("command", [
+    "Write-Output 'x\ngh `\nauth token'", "Write-Output 'x\ngh `\r\nauth token'", "@'\nx\ngh `\nauth token\n'@",
+])
+def test_a_backtick_newline_inside_a_single_quoted_string_is_refused(command):
+    reason = hooks.decide({"tool_name": "PowerShell", "tool_input": {"command": command}})
+    assert reason and "keyfence blocked" in reason
+
+
+@pytest.mark.parametrize("command", ["echo $'\\' ; gh `\nauth token #'"])
+def test_a_catch_all_reading_refuses_a_backtick_newline_the_model_skips(command):
+    reason = hooks.decide({"tool_name": "PowerShell", "tool_input": {"command": command}})
+    assert reason and "keyfence blocked" in reason
+
+
+@pytest.mark.parametrize("command", ["gh `\nauth token", "gh auth `\ntoken", "Get-Content .e`\nnv",
+                                     "Write-Output 'cat .e`\nnv'"])
+def test_the_bash_tool_does_not_read_a_backtick_newline(command):
+    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}}) is None
+
+
+@pytest.mark.parametrize("command", ["gh `\rauth token", "Get-Content .e`\rnv"])
+def test_a_backtick_before_a_lone_cr_is_not_read_as_a_continuation(command):
+    assert hooks.decide({"tool_name": "PowerShell", "tool_input": {"command": command}}) is None
+
+
+@pytest.mark.parametrize("command", ["gh \\\nauth token", "cat .e\\\nnv"])
+def test_a_backslash_newline_is_read_for_the_powershell_tool_too(command):
+    reason = hooks.decide({"tool_name": "PowerShell", "tool_input": {"command": command}})
     assert reason and "keyfence blocked" in reason
 
 

@@ -90,9 +90,11 @@ it, which stays refused because a key that forges TLS for any host
 exposes every secret that passes through. Matching is case-insensitive
 and backslashes count as slashes, so `C:\Users\u\.NETRC` is refused like
 `~/.netrc`. The command rules are described in
-[setup.md](setup.md#claude-code); `powershell` runs through exactly the
-same rules as `bash`, which are shaped for a POSIX shell, so a
-PowerShell-only way of printing the environment is not caught.
+[setup.md](setup.md#claude-code); `powershell` runs through the same rules
+as `bash`, which are shaped for a POSIX shell, so a PowerShell-only way of
+printing the environment is not caught. The one difference is the line
+continuation: a Bash command is read with its backslash-newlines joined, and
+a PowerShell one with those and with its backtick-newlines.
 
 ## Tool names and fields per agent
 
