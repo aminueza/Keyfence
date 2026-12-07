@@ -262,6 +262,130 @@ def test_a_short_option_without_an_attached_glob_stays_allowed(command):
     assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}}) is None
 
 
+@pytest.mark.parametrize("command", [
+    "eval echo '$(cat .e*)'",
+    'eval "cat \\".e*\\""',
+    "bash -c 'cat id_*'",
+    "sh -c 'cat id_r*'",
+    "bash -c 'cat .npmr?'",
+    "bash -lc 'cat id_*'",
+    "bash -ce 'cat id_*'",
+    "bash -o pipefail -c 'cat id_*'",
+    "bash --norc -c 'cat id_*'",
+    "zsh -c 'cat id_*'",
+    "bash -c -x 'cat id_*'",
+    "bash -c -- 'cat id_*'",
+    "bash -O extglob -c 'cat id_*'",
+    "bash --rcfile x -c 'cat id_*'",
+    "bash +o posix -c 'cat id_*'",
+])
+def test_a_glob_in_a_word_that_a_shell_runs_again_is_refused(command):
+    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+
+
+@pytest.mark.parametrize("command", [
+    "bash x.sh grep -e id_* f",
+    "bash run.sh cat id_*",
+    "bash -c 'echo hi' grep -e id_* f",
+    "bash -o pipefail grep -e id_* f",
+    "bash --norc grep -e id_* f",
+    "bash run.sh --file=id_*",
+    "bash run.sh +file=id_*",
+    "bash --rcfile=id_* -c 'x'",
+])
+def test_a_glob_in_the_arguments_of_a_shell_head_is_refused(command):
+    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+
+
+@pytest.mark.parametrize("command", [
+    "/usr/bin/sudo grep -e id_* f",
+    "/usr/bin/env git grep -e id_*",
+])
+def test_a_wrapper_named_by_its_path_does_not_read_a_search_pattern(command):
+    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+
+
+def test_a_word_that_belongs_to_a_shell_script_file_is_read_as_a_word():
+    assert hooks.decide({"tool_name": "Bash",
+                         "tool_input": {"command": "bash run.sh -c 'cat id_*'"}}) is None
+
+
+@pytest.mark.parametrize("command", [
+    "/bin/sh -c 'cat id_*'",
+    "/bin/bash -c 'cat id_*'",
+    "/usr/bin/env bash -c 'cat id_*'",
+    "/usr/bin/sed '1e cat id_*' f",
+])
+def test_a_program_named_by_its_path_runs_the_word_again(command):
+    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+
+
+@pytest.mark.parametrize("command", [
+    'eval "$(ssh-agent -s)"',
+    "eval echo hello",
+    "bash -c 'make test'",
+    "sh -c 'echo hi'",
+    'bash -c \'echo "$0"\' \'cat id_*\'',
+    "bash script.sh",
+])
+def test_a_word_that_a_shell_runs_again_without_a_glob_stays_allowed(command):
+    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}}) is None
+
+
+@pytest.mark.parametrize("command", [
+    "sed '1e cat id_*' f",
+    "sed '1ecat id_*' f",
+    "sed '$e cat id_*' f",
+    "sed '1,3e cat id_*' f",
+    "sed '1~2e cat id_*' f",
+    "sed '/x/e cat id_*' f",
+    "sed '/x/!e cat id_*' f",
+    "sed '/x/Ie cat id_*' f",
+    "sed '/x/,+2e cat id_*' f",
+    "sed '\\%x%e cat id_*' f",
+    "sed '{1e cat id_*;}' f",
+    "sed 'N;e cat id_*' f",
+    "sed --expression='1e cat id_*' f",
+    "sed '1 e cat id_*' f",
+    "sed '1{e cat id_*;}' f",
+    "sed '/x/{e cat id_*;}' f",
+    "sed '/a\\/b/e cat id_*' f",
+    "sed '/x/Me cat id_*' f",
+    "sed '1e echo; cat id_*' f",
+    "sed '1{e cat id_*\n}' f",
+])
+def test_the_text_of_a_sed_e_command_is_read_as_a_command_line(command):
+    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+
+
+@pytest.mark.parametrize("command", [
+    "sed 's/x/y/' f",
+    "sed '1e' f",
+    "sed '/^e/!d' f",
+    "sed 'b end' f",
+    "sed '# e cat id_*' f",
+    "sed '1 w out.txt' f",
+    "sed 's/x/e y/' f",
+    "sed '/x/ge echo hi' f",
+    "sed '/x/pMe echo hi' f",
+])
+def test_a_sed_script_that_runs_no_command_stays_allowed(command):
+    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}}) is None
+
+
+def test_a_long_sed_script_is_read_quickly():
+    started = time.perf_counter()
+    for script in (";/" * 20000, "{/" * 20000, "e x\n" * 5000, "1" * 20000 + "e x", "/" * 20000):
+        hooks._sed_e_texts(script)
+    assert time.perf_counter() - started < 1
+
+
+def test_a_sed_script_of_unmatched_addresses_is_decided_quickly():
+    started = time.perf_counter()
+    hooks.decide({"tool_name": "Bash", "tool_input": {"command": "sed '" + "{/" * 20000 + "' f"}})
+    assert time.perf_counter() - started < 2
+
+
 def test_a_glob_that_reaches_an_ordinary_name_too_is_allowed():
     assert hooks.globs_naming_sensitive("cat .*") == []
     assert hooks.globs_naming_sensitive("cat *.*") == []
