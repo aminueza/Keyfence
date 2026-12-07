@@ -242,6 +242,26 @@ def test_a_glob_that_cannot_reach_a_secret_file_is_allowed(command):
     assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}}) is None
 
 
+@pytest.mark.parametrize("command", [
+    "sed -e'e cat .e*' f",
+    "sed -e's/.e*//' f",
+    "awk -f.e* x",
+])
+def test_a_glob_attached_to_a_short_option_is_refused(command):
+    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+
+
+@pytest.mark.parametrize("command", [
+    "ls -la",
+    "rm -rf build/*",
+    "grep -rn 'x' .",
+    "tar -czf out.tgz src",
+    "ls " + "-a" * 3000,
+])
+def test_a_short_option_without_an_attached_glob_stays_allowed(command):
+    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}}) is None
+
+
 def test_a_glob_that_reaches_an_ordinary_name_too_is_allowed():
     assert hooks.globs_naming_sensitive("cat .*") == []
     assert hooks.globs_naming_sensitive("cat *.*") == []
@@ -1221,6 +1241,108 @@ def test_a_command_wrapper_on_an_ordinary_command_still_passes(command):
     assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}}) is None
 
 
+@pytest.mark.parametrize("command", [
+    'X="a b" gh auth token',
+    "X='a b' gh auth token",
+    'A=1 B="x y" gh auth token',
+    'MSG="hello world" doppler secrets',
+    'X="a \\" b" gh auth token',
+    'X="a b"c gh auth token',
+    'X=a"b c"d gh auth token',
+    'X="$(date) now" gh auth token',
+    "X=a\\ b gh auth token",
+    "X=a\\;b gh auth token",
+    "X=a\\|b\\&c gh auth token",
+    "X=2>&1 gh auth token",
+    "X={2>&1 gh auth token",
+    "X=a<<<b gh auth token",
+    "X=a&>f gh auth token",
+    "X=a>|f gh auth token",
+    "X=a>f>g gh auth token",
+    "Y=a<>\\;a doppler secrets",
+    'X=a>"b c" gh auth token',
+    "X=${Y:-a b} gh auth token",
+    "X=$'a\\' b' gh auth token",
+    'X="a\\\nb" gh auth token',
+    "X=`date +%s` gh auth token",
+    "X={a,b} gh auth token",
+    "X=(a b) gh auth token",
+    "aX=()sudo gh auth token",
+    "N=$((N+1)) gh auth token",
+    "X=${A:-${B}} gh auth token",
+    "X=$(a$(b)) gh auth token",
+    "X=$(a$(b$(c))) gh auth token",
+    "N=$(((a+b)*2)) gh auth token",
+    "X=${A:-'}'} gh auth token",
+    "\\\\;$(Y=a) env doppler secrets",
+    'echo hi; X="a b" gh auth token',
+    'sudo X="a b" gh auth token',
+    'env X="a b" gh auth token',
+    'aws-vault exec prod X="a b" gh auth token',
+    'X="a b" env',
+    "X=\"a b\" Y='c d' printenv",
+    'env X="a b"',
+    "env -i X='a b' Y=\"c d\"",
+    "env X=a\\{b",
+    "env X=${A}",
+    "env X=a\\;b",
+    "env X=a\\\"b",
+    "env X=it\\'s",
+])
+def test_an_assignment_prefix_does_not_hide_a_secret_command(command):
+    reason = hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+    assert reason and "keyfence blocked" in reason
+
+
+@pytest.mark.parametrize("command", [
+    'TZ="America/New York" date',
+    'MSG="hello world" echo hi',
+    'GIT_SSH_COMMAND="ssh -i key" git fetch',
+    "X='a b' ls",
+    "X=a\\;b ls",
+    "X=${Y:-a b} ls",
+    "PORT=${PORT:-${DEFAULT}} ls",
+    "N=$((N+1)) ls",
+    "N=$(((a+b)*2)) ls",
+    'V=$(python3 -c "print(x.f(1))") make',
+    "X=" + "{" * 16 + " ls",
+    'env X="a b" ls',
+    'echo "X=\\"a b\\" gh auth token"',
+    "git commit -m 'X=\"a b\" gh auth token'",
+])
+def test_an_assignment_prefix_on_an_ordinary_command_still_passes(command):
+    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}}) is None
+
+
+@pytest.mark.parametrize("value", ["{" * 17, "a\\;" * 17, "`" * 17, "${a}" * 17, ">f" * 17, "(a)" * 17])
+def test_an_assignment_value_with_too_many_anchors_is_refused_with_its_reason(value):
+    reason = hooks.decide({"tool_name": "Bash", "tool_input": {"command": "X=" + value + "b ls"}})
+    assert reason and "holds more than 16 of" in reason
+
+
+@pytest.mark.parametrize("command", [
+    'X="a ' * 20000,
+    "X='a " * 20000,
+    'X="a b" ' * 10000 + "ls",
+    'X="' + '\\"' * 20000,
+    "X=" * 30000,
+    "env " + 'X="a b" ' * 10000,
+    ';X="' * 20000,
+    ";X=a" * 20000,
+    "; X=a" * 5000,
+    ";X=\\" * 20000,
+    ';X="\\' * 20000,
+    "X=\\ `" * 12000,
+    "``X=a" * 12000,
+    "`X=` " * 10000,
+    "env X=a" + "\\ Y=a" * 30 + " ls",
+])
+def test_many_assignment_prefixes_are_decided_quickly(command):
+    started = time.perf_counter()
+    hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+    assert time.perf_counter() - started < 2
+
+
 def test_many_chained_command_wrappers_are_decided_quickly():
     for command in (
         "env FOO=1 timeout 5 stdbuf -oL " * 4000 + "true",
@@ -1333,6 +1455,50 @@ def test_a_long_line_of_command_starts_does_not_hold_the_hook_past_its_timeout(c
     started = time.perf_counter()
     hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
     assert time.perf_counter() - started < 2
+
+
+@pytest.mark.parametrize("command", [
+    "echo x" + "\n" * 4000 + "y",
+    "echo x" + "\n " * 4000 + "y",
+    "echo x" + "\t\n" * 4000 + "y",
+    "echo x;" + "\n" * 4000 + "y",
+    "sed '" + "\n" * 4000 + "s/a/b/' f",
+    "echo x" + "\r\n" * 4000 + "y",
+    "echo env" + "\n " * 4000 + "y",
+])
+def test_a_command_of_many_empty_lines_is_decided_quickly(command):
+    started = time.perf_counter()
+    reason = hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+    assert time.perf_counter() - started < 1
+    assert reason is None
+
+
+@pytest.mark.parametrize("command", [
+    "echo x |\ngh auth token",
+    "echo x |\r\ngh auth token",
+    "echo x &&\n  gh auth token",
+    "true ||\n\n\tgh auth token",
+    "(\n gh auth token)",
+    "{\n gh auth token; }",
+    "echo `\ngh auth token`",
+    "echo $(\n\n gh auth token)",
+    "if true; then\n  gh auth token\nfi",
+    "for x in 1; do\n\n gh auth token\ndone",
+    "if false; then :; else\n gh auth token; fi",
+    "echo x;\n \n sudo gh auth token",
+    "echo x &&\n \t \n doppler secrets",
+    "true &&\n printenv",
+    "echo x |\n env",
+    "true &&\n\n printenv GITHUB_TOKEN",
+    "true &&\n env -u HOME",
+    "true &&\n aws" + " --debug" * 33 + " secretsmanager get-secret-value --secret-id x",
+    "echo x" + "\n" * 4000 + "gh auth token",
+    "echo x" + "\n " * 4000 + "gh auth token",
+])
+def test_a_secret_command_after_a_line_break_is_still_refused(command):
+    started = time.perf_counter()
+    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+    assert time.perf_counter() - started < 1
 
 
 def test_a_secret_command_at_the_end_of_a_long_line_of_command_starts_is_still_refused():
