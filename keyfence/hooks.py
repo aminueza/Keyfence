@@ -940,23 +940,31 @@ def _scan_for_globs(masked: str, bare_names: bool, found: list[str], budget: _Bu
             if low == "git":
                 git_next, at_start = True, False
                 continue
-            if text == "$" or _ASSIGNMENT.match(text):
+            if text == "$":
+                continue
+            assignment = _ASSIGNMENT.match(text)
+            if assignment:
+                _scan_word_for_globs(text[assignment.end():], bare_names, found, budget, depth)
                 continue
             at_start = low in _WRAPPER_WORDS
             if low in _SEARCH_OPTIONS and low != "git":
                 search = _SearchArgs(low)
                 continue
-        for part in _WORD_PARTS.split(text):
-            if depth < _SEARCH_DEPTH and len(part) > 2 and part.startswith("-") and not part.startswith("--"):
-                _scan_for_globs(part[2:], bare_names, found, budget, depth + 1)
-            if not word_is_candidate(part, bare_names):
-                continue
-            word = part
-            for opener, closer, mark_open, mark_close in (("[:", ":]", "\x01", "\x02"),
-                                                         ("[=", "=]", "\x03", "\x04")):
-                word = word.replace(mark_open, opener).replace(mark_close, closer)
-            if _glob_names_sensitive(word, budget):
-                found.append(word)
+        _scan_word_for_globs(text, bare_names, found, budget, depth)
+
+
+def _scan_word_for_globs(text: str, bare_names: bool, found: list[str], budget: _Budget, depth: int) -> None:
+    for part in _WORD_PARTS.split(text):
+        if depth < _SEARCH_DEPTH and len(part) > 2 and part.startswith("-") and not part.startswith("--"):
+            _scan_for_globs(part[2:], bare_names, found, budget, depth + 1)
+        if not word_is_candidate(part, bare_names):
+            continue
+        word = part
+        for opener, closer, mark_open, mark_close in (("[:", ":]", "\x01", "\x02"),
+                                                     ("[=", "=]", "\x03", "\x04")):
+            word = word.replace(mark_open, opener).replace(mark_close, closer)
+        if _glob_names_sensitive(word, budget):
+            found.append(word)
 
 
 def word_is_candidate(word: str, bare_names: bool) -> bool:

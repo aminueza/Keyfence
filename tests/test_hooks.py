@@ -262,6 +262,34 @@ def test_a_short_option_without_an_attached_glob_stays_allowed(command):
     assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}}) is None
 
 
+@pytest.mark.parametrize("command", [
+    "x=.e*; cat $x",
+    "x='.e*'; cat $x",
+    'x=".e*"; cat $x',
+    'x="foo .e*"; cat $x',
+    "x=$'a\\t.e*'; cat $x",
+    "x=.e* ls",
+    "x=id_*; cat $x",
+    "X=.e*",
+    "env x=.e* ls",
+    'x=.e*; echo "$x"',
+    "pat='id_*'; grep -r \"$pat\" src",
+])
+def test_a_glob_in_an_assignment_value_is_refused(command):
+    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+
+
+@pytest.mark.parametrize("command", [
+    'FOO=1 grep "id_*" src',
+    "FOO=1 make",
+    "x=1; echo $x",
+    "x=*.md; ls $x",
+    "X=src/*.py pytest",
+])
+def test_an_assignment_value_that_reaches_no_secret_file_stays_allowed(command):
+    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}}) is None
+
+
 def test_a_glob_that_reaches_an_ordinary_name_too_is_allowed():
     assert hooks.globs_naming_sensitive("cat .*") == []
     assert hooks.globs_naming_sensitive("cat *.*") == []
