@@ -433,6 +433,19 @@ def test_a_long_text_command_is_decided_quickly(command):
     assert reason is None
 
 
+@pytest.mark.parametrize("command, refused", [
+    ("awk 'system" + '"\\' * 10000 + "' f", False),
+    ("awk 'system" + '"\\' * 20000 + "' f", False),
+    ("cat .en?; awk '|" + '"\\' * 50000 + "'", True),
+    ("awk '|\"" + '\\"' * 8000 + "\\\nx'", False),
+])
+def test_an_awk_string_that_ends_in_a_backslash_is_decided_quickly(command, refused):
+    started = time.perf_counter()
+    reason = hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+    assert time.perf_counter() - started < 2
+    assert bool(reason) is refused
+
+
 def test_a_path_after_a_search_pattern_is_still_read_as_a_glob():
     assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": "grep x .e*"}})
     assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": "rg pat .e*"}})

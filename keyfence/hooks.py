@@ -774,7 +774,7 @@ _PLAIN_SED = re.compile(
     r"(?:[dpP=]|s(?P<d>[^\s\\])(?:\\.|(?!(?P=d))[^\\\n])*(?P=d)(?:\\.|(?!(?P=d))[^\\\n])*(?P=d)[gpiImM0-9]*)"
     r"[ \t]*(?:[;\n]|\Z))+")
 _AWK_RUNS = re.compile(r"system|\||@")
-_AWK_STRING = re.compile(r"\"((?:\\.|[^\"\\])*)(?:\"|\Z)")
+_AWK_STRING = re.compile(r"\"((?:\\[\s\S]|[^\"\\])*)(?:\"|\\?\Z)")
 
 
 def _option_table(pattern: str, file: str, value: str) -> dict[str, str]:
@@ -1096,7 +1096,7 @@ def _scan_for_globs(masked: str, bare_names: bool, found: list[str], budget: _Bu
                 continue
         for part in _WORD_PARTS.split(text):
             if depth < _SEARCH_DEPTH and len(part) > 2 and part.startswith("-") and not part.startswith("--"):
-                _scan_for_globs(part[2:], bare_names, found, budget, depth + 1)
+                _scan_for_globs(part[2:], bare_names, found, budget, depth + 1, held)
             if not word_is_candidate(part, bare_names):
                 continue
             word = part
