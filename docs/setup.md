@@ -33,8 +33,8 @@ the proxy starts. Tools need to trust it so the proxy can read HTTPS traffic.
 `keyfence exec` hands the child process a CA bundle at
 `~/.keyfence/ca-bundle.pem` through `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`,
 `CURL_CA_BUNDLE`, `GIT_SSL_CAINFO` and `CARGO_HTTP_CAINFO`, and the mitmproxy
-certificate itself through `NODE_EXTRA_CA_CERTS`, so Claude Code, Codex,
-Aider, curl, git, cargo and anything on the Python or Node SDKs work with no
+certificate itself through `NODE_EXTRA_CA_CERTS`, so Claude Code,
+curl, git, cargo and anything on the Python or Node SDKs work with no
 further step. The first five replace the trust store rather than add to it, so
 the bundle is the system roots with the mitmproxy CA appended: a host the
 child reaches directly, through a `NO_PROXY` you set, is then validated
