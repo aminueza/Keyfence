@@ -2484,7 +2484,7 @@ def test_a_wrapper_with_options_after_a_wrapper_option_is_still_refused(command)
     assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
 
 
-_GCLOUD_BODY ="gcloud" + (" -" + "x" * 500 + " beta") * 31
+_GCLOUD_BODY = "gcloud" + (" -" + "x" * 500 + " beta") * 31
 
 
 @pytest.mark.parametrize("command, refused", [
