@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.0.0 (2026-12-08)
 
 - A line that ends with a keyword and a colon or an equals sign, such as
   `if token:`, no longer gives the first word of the next line to the
@@ -332,6 +332,267 @@
 - The release workflow accepts only the `ci.yml` push run on `main` for the
   tagged commit, and it refuses a tag on a commit that is not on `main`
   (issue #214).
+- A placeholder split across WebSocket frames is restored. A realtime server
+  sends small deltas, so a 21-character `<<SECRET_id>>` token often spans two
+  or more frames, and the client got the pieces of the token instead of the
+  value, which it then wrote into a file or a command. The frames of one
+  connection now go through one restorer, the same one the SSE path uses, so
+  a token cut at a frame boundary is released in the frame that completes it.
+  A frame is cut rather than held back, so a frame that ends with the start of
+  a placeholder and is the last one for that field loses those characters,
+  and only the `.done` frame carries them (issue #240).
+- A wildcard no longer names a secret file without naming it: `cat .en?`,
+  `cat .e?v`, `cat creden*.json`, `cat id_*`, `cat .en[!a]`,
+  `cat .en[[:alpha:]]`, `cat .en[]v]`, `cat prod.en?`, `cat *.en?` and
+  `cat *d_rsa` are refused now. Each word of a command is read as a glob too,
+  and a glob that can name one of the sensitive names is refused, with `[^`,
+  POSIX classes, collating symbols, escaped range ends and a `]` first in a
+  class read the way the shell reads them. A `*` counts when it stands for a
+  short run inside one name, not for a whole extension, so `*.json`, `*.yaml`,
+  `package*.json` and `ls src/c*` stay allowed. The `glob` and the `path` of a
+  Grep call are read as globs even when they hold no `/` or `.`, so
+  `credential?` and `kubeconfi?` are refused there (issue #277).
+- A glob that names ordinary files as easily as it names a secret is left
+  alone, so `ls .*`, `ls *.*`, `cat config.*` and `ls s*.py` stay allowed, and
+  the pattern argument of `grep`, `rg` and `git grep` is not read as a path.
+  A glob that the search command expands itself (`--include`, `-g`) is still
+  read, quotes and backslashes inside a word do not hide a glob, and an
+  escaped quote, a comment or a heredoc no longer hides a command.
+- `keyfence exec` no longer kills the command with SIGKILL when it gets a
+  SIGTERM or SIGHUP while the command runs. A signal sent to the whole
+  process group is left to the command, which already got it, and a signal
+  sent to keyfence alone is passed on to the command once. In both cases
+  keyfence waits for the command to finish its cleanup, then stops the proxy,
+  removes the env vault and exits with the command's own code (`128 + N` when
+  the signal ended it). A signal that arrives before the command starts still
+  stops keyfence at once (issue #281).
+- A gcloud release track word no longer hides a secret command. `gcloud beta
+  secrets versions access` and `gcloud alpha auth print-access-token` are
+  refused now, as they are without the track word (issue #286).
+- More command wrappers no longer hide a secret command: `env`, `timeout`,
+  `doas`, `stdbuf` and `aws-vault exec` are accepted in front of the commands
+  the hook watches, with the options those wrappers take and, for
+  `aws-vault exec`, up to 16 words before its `--`. `op item get` is refused
+  with `OP_FORMAT=json` in the command too, as it is with `--format json`
+  (issue #287).
+- Six rules of the Bash hook no longer scan a long command again from every
+  command start, which could hold the hook past its 10 second timeout. They
+  looked for a flag or a variable after a command word and read on to the end
+  of the line, so the time grew with the square of the length: `"(echo " *
+  32000` took 16 s and `"echo do " * 60000` took 75 s. Each one now reads each
+  command on the line once, so those two take 0.11 s and 0.27 s (issue #291).
+- A secret set through a subscript is caught: `app.config['SECRET_KEY'] =
+  '...'`, `os.environ['DB_PASSWORD'] = '...'`, `ENV["API_TOKEN"] = "..."` and
+  `settings["password"] = "..."` had a `]` between the name and the `=`, so a
+  value the vault does not hold and that is too short for the entropy check
+  passed. A subscript whose key is a variable, as in `sessions[token] =
+  'authenticated'`, is still not flagged, because the name says nothing about
+  the value (issue #294).
+- Claude on Azure AI Foundry gets the notice. Its Messages API is at
+  `https://<resource>.services.ai.azure.com/anthropic/v1/messages`, and a
+  request that had no `system` field came back with the notice as a
+  `{"role": "system", ...}` message, which that API does not accept, so the
+  request failed only because keyfence had removed a secret from it. A
+  request path that ends in `/v1/messages` or `/v1/messages/count_tokens` is
+  now read as an Anthropic body on any host, and the notice goes in the
+  top-level `system`. The OpenAI-compatible endpoints of the same host still
+  get a system message (issue #297).
+- A bracket class that stays under the path count is refused when the expanded paths would copy more than a million characters, counted from the expanded length and across every word in the command, so one huge class followed by a long literal cannot spend seconds and hundreds of megabytes inside the guard.
+- The vault check also offers the pieces around a `|`, so a registered secret
+  next to a pipe with no space, as in `echo <secret>|base64` or
+  `pw=<secret>|grep x`, is found and redacted.
+- The hook refuses five more ways to reach a secret. The `path` and the
+  `glob` of a Grep call are read like a word of a Bash command, so `.env*`,
+  `.env?`, `{.env,.env.local}` and `.en[v]` are refused like `.env`. The
+  `.ssh` and `.gnupg` directories are refused as a whole, with or without
+  a trailing slash, so `grep -r . ~/.ssh` and `tar czf - ~/.ssh` no longer
+  pass; `ls ~/.ssh` and `mkdir -p ~/.ssh` are refused too. `gh auth status
+  -t`, the short form of `--show-token`, is refused. `/proc/<pid>/environ`
+  is refused for any process, `/proc/$$/environ`,
+  `/proc/thread-self/environ` and `/proc/*/environ` included, not only for
+  `self` and a number. `env` followed only by options and `NAME=value`
+  settings, and `printenv` followed only by options, are refused, as in
+  `env -0`, `env -u HOME`, `env FOO=1` and `printenv -0`; `env -u HOME
+  make` and `printenv -0 HOME` stay allowed. The hook reads up to 32
+  options and settings there and refuses a longer run. A long run of
+  spaces after `env` no longer slows the hook: 100 KB of them took 33
+  seconds.
+- The Docker image installs tornado 6.5.10, cryptography 50.0.2 and
+  pyOpenSSL 26.4.0, which close the security advisories that these three
+  packages had in the versions of the earlier image.
+- A command wrapper is read with its end-of-options word and with a path in
+  front of it, so `env -- gh auth token`, `env --split-string="gh auth token"`,
+  `timeout 5 -- gh auth token`, `timeout -- 5 gh auth token`,
+  `doas -- gh auth token`, `stdbuf -oL -- gh auth token`,
+  `/usr/bin/env gh auth token`, `/usr/bin/sudo gh auth token` and
+  `/bin/sh -c "gh auth token"` are refused now, as the same command without
+  `--` or without the path already was (issue #346). The path is read in front
+  of the first wrapper word, so `sudo /usr/bin/env gh auth token` still
+  passes.
+- A quoted argument of `echo` and `printf`, and the quoted script of `sed`
+  and `awk`, is no longer read as a glob that names a secret file:
+  `sed -i "s/.e*//" f`, `echo '*.k*' >> .gitignore`,
+  `printf '%s\n' '.e*' > patterns.txt` and `awk '/id_*/' log.txt` are allowed
+  again. That holds only on a line that cannot hand the text back to a shell:
+  every other command on it is `cd`, `true`, `false` or `:`, or runs through
+  `sudo`, `nice`, `nohup` or `time` into one of these commands, there is no
+  `$` outside single quotes and no backtick, and the `sed` and `awk` scripts
+  cannot run a command or load a file. The strings inside an `awk` word with
+  `system`, `|` or `@` are now read as commands, so
+  `awk 'BEGIN{system("cat .e*")}'` is refused (issue #350).
+- A `NAME=value` prefix no longer hides the command after it when its value
+  holds a space inside quotes, `${ }`, `( )`, `$' '`, a `$( )` with up to
+  two levels of parentheses, or after a backslash: `X="a b" gh auth token`,
+  `MSG='hello world' doppler secrets`, `X=${Y:-a b} gh auth token`,
+  `X=(a b) gh auth token` and `env X="a b"` are refused now. A redirect glued
+  to the value is read too. A value that holds more than 16 of `{`, `${ }`,
+  `( )`, a backtick, a redirect, a `$` keyfence cannot read or an escaped
+  `;&|()<>` is refused with its own reason. A long line of assignments is
+  decided quickly again: `;X=a` repeated 20000 times took 33 s before
+  (issue #351).
+- A command that repeats a wrapper and its option, such as `sudo -n` 4000
+  times, is decided in a fraction of a second. Before, the time doubled with
+  each repeat: 20 of them took 3 s, and `"sudo -n sudo -n ls; " * 64` ran
+  for minutes. The option of a `sudo`, `xargs`, `nohup`, `time`, `nice` or
+  `exec` could read the next word as its value or as the next wrapper, and
+  both readings led to the same place. Now a word that the next wrapper
+  reads in the same way is read only as that wrapper, and a value that ends
+  in `;`, `&`, `|`, `(`, a backtick, `{`, `then`, `do` or `else` continues
+  the chain only with another option, because the command after it is read
+  from that separator. For the same reason, the chain of those six wrappers
+  stops at the end of a line unless an option follows. The same commands are refused as before, and
+  ordinary scripts of many lines stay allowed (issue #352).
+- The value of a `NAME=value` word is read as a glob. Bash does not expand
+  a glob in an assignment, so `x=.e*` keeps the text, and a later unquoted
+  `$x` expands it to `.env`. `x=.e*; cat $x`, `x='.e*'; cat $x` and
+  `export x=.e*; cat $x` are refused now, and `FOO=1 make` and
+  `x=1; echo $x` stay allowed (issue #353).
+- A glob in a quoted piece that `eval` runs again is read now, the way the
+  double-quoted `$(` case already was: `eval echo '$(cat .e*)'` and
+  `eval "cat \".e*\""` are refused. The words after `sh -c` and `bash -c` are
+  read as a command line too, so `bash -c 'cat id_*'`, `sh -c 'cat id_r*'`
+  and `bash -c 'cat .npmr?'` are refused. The text of a `sed` `e` command is
+  read as a command line too, so `sed '1e cat id_*' f` is refused. `eval
+  "$(ssh-agent -s)"`, `eval echo hello` and `sed 's/x/y/' f` stay allowed
+  (issue #354).
+- A Bash command with many empty lines no longer holds the hook past its
+  10 second timeout. The rules that look for a secret command or an
+  environment dump read the blanks after a command start across line breaks,
+  from every line, so the time grew with the square of the number of lines:
+  4000 empty lines took 9 s, and 4000 lines with one space took 18 s. The
+  blanks after a command start now stay on its line, and the next line is
+  still read from its own start, so both take under 0.05 s (issue #355).
+- A secret file whose name is split by quotes, a backslash or a `$'...'`
+  escape is refused, so `cat '.e'nv`, `cat .e\nv`, `cat $'\056env'` and
+  `cat $'\x2eenv'` no longer open `.env`. A `$'...'` piece ends at its
+  first NUL, as in bash, so `cat $'.env\0x'` is refused too. A quoted example file, `echo $'a\tb'`
+  and `printf '%s\n' x` stay allowed (issue #356).
+- A glob attached to a short option is read now, as a glob in a word of its
+  own already was: `sed -e'e cat .e*' f`, `sed -e's/.e*//' f` and
+  `awk -f.e* x` are refused. `ls -la`, `rm -rf build/*` and
+  `tar -czf out.tgz src` stay allowed. Text in the value of a short option is
+  read as a glob too, so `git log -S'id_*'` is refused (issue #357).
+- A redirect in front of the command no longer hides it: `2>&1 gh auth
+  token`, `>/dev/null doppler secrets`, `{fd}>log gh auth token` and
+  `sudo 2>&1 -u root gh auth token` are refused now. The redirect word is
+  one more command prefix, read between two prefixes and inside the option
+  list of `env`, `timeout`, `doas` and `stdbuf`. An option of a redirect
+  prefix no longer swallows the next redirect as its argument, so
+  `>a -b >a gh auth token` is read to the end. A redirect target holding
+  more than 16 of `{`, `${ }`, `( )`, a backtick, a redirect, a `$` or an
+  escaped `;&|()<>` is refused with a reason instead of passing unread.
+  The `&` of `&>` and `&>>` is no longer read as a command separator, so
+  `ls &>/dev/null env` stays allowed.
+  A redirect target that holds a backtick, a bare `{`, an escaped
+  operator or a `then`, `do` or `else` word is not read as a prefix, and
+  a redirect word read as a prefix is never also read as the value of a
+  wrapper option, so a long
+  run of redirects is decided in linear time. The `|` of `>|` is no
+  longer read as a pipe. `>&env`, `>&gh auth token` and `>|env` are
+  allowed now: bash writes to a file named by the word and runs nothing. The guard keeps to regex
+  features of Python 3.9 (issue #358).
+- A command whose first word is an expansion no longer hides the command
+  behind it: `$EMPTY gh auth token`, `${EMPTY} doppler secrets`,
+  `$(true) gh auth token`, `${EMPTY}gh auth token`, `"$G" auth token`,
+  `` `echo gh` auth token ``, `$EMPTY /usr/bin/gh auth token` and
+  `G=gh; $G auth token` are refused now. Two expansions run together read
+  as one word, so `${E}${E} gh auth token` and `$E sudo $E gh auth token`
+  are refused too. A `NAME=value` word in the same command says what its
+  expansion is, so `D=doppler; $D secrets` and
+  `O=op; $O read -n op://v/i/f` are refused. A wrapper that carries
+  options behind an expansion, `$E sudo -u root gh auth token`, is not
+  read yet. `$EDITOR notes.md`, `$PYTHON -m pytest`, `$KUBECTL get pods`,
+  `$CLI read`, `$EDITOR secrets` and `$GIT config user.email` still pass,
+  and so does a command that prints no secret value behind the expansion:
+  `$EMPTY doppler secrets --only-names` and `$EMPTY gh auth status`
+  (issue #359).
+- The Bash hook no longer holds a long line of command prefixes past its
+  10 second timeout, which refused the call because the guard could not
+  finish. The hook now reads the chain of prefixes after each command start
+  once, forward, and tries each rule only where a chain can end, instead of
+  reading the rest of the line again from every command start. A command of
+  1000 characters or fewer is still read the old way. A 16 KB line
+  of `X={ ` with `; gh auth token` at its end is refused in under 0.05 s, and a
+  100 KB line of prefixes is decided in under 0.5 s. Every decision is the
+  same as before (issue #360).
+- A `NAME=value` prefix no longer hides the command after it when its value
+  holds a quoted string inside a `$( )`, a `$( )` inside double quotes or a
+  parenthesis inside a `$( )`. Those values ended early before, so
+  `X="$(echo "a b")" gh auth token`, `X=$(echo "a)b c") gh auth token` and
+  `N=$(( (a+(b*2)) )) gh auth token` were allowed and are refused now, and
+  the same values in front of `ls` stay allowed (issue #362).
+- A backslash at the end of a line no longer hides a secret command or a
+  secret file from the hook. Bash joins the two lines into one, so `gh \`
+  with `auth token` on the next line runs `gh auth token`, and `cat .e\` with
+  `nv` on the next line opens `.env`, but the hook read the words as written
+  and allowed both. A Bash command that holds a backslash-newline is now also
+  read with its lines joined as bash joins them (not inside single quotes,
+  `$'...'`, comments or a quoted heredoc body), once more line by line, once
+  line by line with only quoted heredocs read as heredocs, and again on the
+  text with Windows line ends turned into Unix ones. It is refused when any
+  reading is refused, so every command that was refused before still is. A
+  quoted heredoc body or a single-quoted text with a backslash-newline keeps
+  the decision it had. A backslash before a Windows line end is read as a
+  continuation, so `env\` at the end of a line with CRLF line ends is refused
+  (issue #365).
+- A backtick at the end of a line no longer hides a secret command from the
+  hook when the call comes from the PowerShell tool: PowerShell joins such a
+  line with the next one, so the hook read `gh ` and `auth token` as two words
+  and allowed the command. It now reads the command with those joins removed
+  as well, and refuses it when any reading refuses. A backtick-newline inside
+  a single-quoted string is left as written, so `Write-Output 'cat .e` with
+  `nv'` on the next line stays allowed; a string that opens on an earlier line
+  is still refused (issue #368).
+- `declare -p NAME` and `typeset -p NAME` print the value of a variable and
+  are refused now, as the bare `declare -p` already was. `declare NAME` and
+  `typeset NAME` with no option are refused too, because zsh prints the
+  value for them. A declaration with other options, such as `declare -a arr`
+  or `declare -x X`, stays allowed, and so does `declare -f`. A function
+  listing no longer hides a dump after it on the same line:
+  `declare -f my_func; env` is refused (issue #381).
+- A chain of wrappers where the word after an option of `sudo`, `xargs`,
+  `nohup`, `time`, `nice` or `exec` has options of its own, such as
+  `sudo -n env -u X` or `xargs -0 -n stdbuf -o L`, or is a `NAME=value` with
+  `$( )`, such as `sudo -n X=$(a)`, is decided in a fraction of a second.
+  Before, the time doubled with each repeat: 20 of them took about 15 s, so
+  the hook ran past its 10 second timeout. The word could be read as the
+  value of the option and as the next prefix, and both readings led to the
+  same place. Now such a word is read only as the value when the value
+  reading reaches every place the prefix reading reaches. The prefix reading
+  stays where it reaches more, such as `env -S '...'`, `sh -c '...'` or a
+  value with a space in it, and the word itself can still be the command.
+  The same holds for `timeout`, `doas`, `stdbuf`, `command`, `builtin`,
+  `eval`, `sh -c` and `aws-vault exec` after an option, and for the options
+  after a redirect. Every decision is the same as before. The hook also
+  compiles the pattern of a rule only when a command first needs that rule,
+  so it starts no slower than before for a plain command such as `ls -la`
+  (issue #389).
+- The Docker image no longer installs tornado. mitmproxy requires it, but
+  only `mitmweb` and the console UI import it, and the image starts
+  `mitmdump`. This removes the tornado advisories GHSA-r4j5-9xpp-3985,
+  GHSA-pcg2-g6cj-q92c, GHSA-5cjw-f85j-cv6r and GHSA-pw9p-v7r6-gx4p from the
+  image while mitmproxy does not allow tornado 6.6. The build runs
+  `pip check` and fails for any other missing or broken requirement.
 
 ## 0.11.1 (2026-11-24)
 
