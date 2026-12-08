@@ -14,6 +14,13 @@ CLAUDE_DOCTOR = doctor.claude_doctor
 CLAUDE_DOCTOR_CLEAN = "Claude Code doctor\n\nRunning: package-manager (2.1.311)\n\nNo installation issues found.\n"
 
 
+@pytest.fixture(autouse=True, scope="session")
+def compiled_hook_patterns():
+    from keyfence import hooks
+    patterns = [rule._plain for rule in vars(hooks).values() if isinstance(rule, hooks._RedirectAware)]
+    assert patterns
+
+
 @pytest.fixture(autouse=True)
 def no_real_claude(monkeypatch):
     monkeypatch.setattr(doctor, "claude_doctor", lambda cwd=None: (0, CLAUDE_DOCTOR_CLEAN))
