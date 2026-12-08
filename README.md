@@ -28,7 +28,7 @@ keyfence import              # register your own secrets: .env files and credent
 keyfence exec -- claude      # run Claude Code through the proxy
 ```
 
-That is the whole setup for Claude Code, pi, Aider, curl and
+That is the whole setup for Claude Code, pi, curl and
 anything built on the Python or Node SDKs: `keyfence exec` starts the
 proxy, points the command at it and hands it the CA certificate, then
 stops the proxy when the command exits. No `sudo`, nothing changes on
