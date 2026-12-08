@@ -18,7 +18,7 @@ dependencies = [
 ]
 keywords = ["llm", "secrets", "proxy", "redaction", "security", "claude-code", "coding-agents"]
 classifiers = [
-    "Development Status :: 3 - Alpha",
+    "Development Status :: 5 - Production/Stable",
     "Environment :: Console",
     "Intended Audience :: Developers",
     "Programming Language :: Python :: 3",
