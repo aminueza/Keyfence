@@ -1,5 +1,7 @@
 # Changelog
 
+## Unreleased
+
 ## 1.0.0 (2026-12-08)
 
 - A line that ends with a keyword and a colon or an equals sign, such as
