@@ -1,7 +1,9 @@
 # Configuration
 
 Copy `config.example.yaml` to `~/.keyfence/config.yaml`. Every key is
-optional.
+optional. An option keyfence does not know stops the load with an error
+that names it, so a misspelled option cannot pass for one that is in
+force.
 
 | key | default | description |
 |---|---|---|

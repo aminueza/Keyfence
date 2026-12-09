@@ -160,6 +160,23 @@ def test_invalid_mode_raises(write_config):
         Config.load()
 
 
+def test_an_unknown_option_is_rejected(write_config):
+    write_config("mod: block\n")
+    with pytest.raises(ValueError, match="unknown option"):
+        Config.load()
+
+
+def test_an_unknown_scan_option_is_rejected(write_config):
+    write_config("scan:\n  paterns: true\n")
+    with pytest.raises(ValueError, match="unknown option"):
+        Config.load()
+
+
+def test_the_example_config_holds_only_known_options():
+    path = Path(__file__).resolve().parent.parent / "config.example.yaml"
+    assert Config.load(path).mode == "redact"
+
+
 def test_proxy_tcp_timeout_defaults_to_one_hour(home):
     assert Config.load().proxy_tcp_timeout == 3600
 
