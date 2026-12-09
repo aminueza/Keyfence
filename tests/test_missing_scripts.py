@@ -53,13 +53,16 @@ def test_pi_explicit_command_still_installs_without_keyfence(home, missing_scrip
 
 
 @pytest.mark.parametrize("agent", ["claude-code", "pi"])
-def test_missing_keyfence_does_not_block_listing_or_removal(missing_scripts, agent, capsys):
+def test_missing_keyfence_does_not_block_listing_or_removal(home, missing_scripts, agent, monkeypatch, capsys):
+    monkeypatch.setattr(hooks.Path, "home", classmethod(lambda cls: home / "home"))
     module = hooks if agent == "claude-code" else pi
     path = hooks.settings_path(True) if agent == "claude-code" else pi.extension_path(True)
     module.install(path, os.path.join("old", "keyfence"))
     before = path.read_bytes()
     assert cli.main(["install-hooks", "--list"]) == 0
-    assert "installed" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "project  installed" in out
+    assert str(path) in out
     assert path.read_bytes() == before
     assert cli.main(["install-hooks", agent, "--project", "--remove"]) == 0
     assert not (doctor.hook_installed(path) if agent == "claude-code" else pi.is_ours(path))
