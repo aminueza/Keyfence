@@ -38,6 +38,17 @@ DEFAULT_AI_HOSTS = [
 
 MODES = ("audit", "block", "redact", "placeholder")
 
+TOP_LEVEL_OPTIONS = frozenset({
+    "mode", "hosts", "extra_hosts", "intercept_all_hosts", "proxy_tcp_timeout",
+    "notice", "scan", "audit_log", "ignore_keys", "ignore_values",
+})
+
+SCAN_OPTIONS = frozenset({
+    "patterns", "entropy", "entropy_min_length", "entropy_threshold",
+    "entropy_max_length", "allowlist", "gitleaks", "gitleaks_rules",
+    "gitleaks_disabled",
+})
+
 
 def _string_list(data: dict, name: str, label: str | None = None) -> list[str]:
     raw = data.get(name)
@@ -109,6 +120,9 @@ class Config:
                 )
             else:
                 data = raw_data
+            unknown = sorted(set(data) - TOP_LEVEL_OPTIONS)
+            if unknown:
+                raise ValueError(f"{cfg_path} has unknown option(s): {', '.join(unknown)}")
             cfg.mode = data.get("mode", cfg.mode)
             hosts = _string_list(data, "hosts")
             if hosts:
@@ -132,6 +146,9 @@ class Config:
                 raise ValueError(f"scan must be a mapping, got {raw_scan!r}")
             else:
                 scan = raw_scan
+            unknown_scan = sorted(set(scan) - SCAN_OPTIONS)
+            if unknown_scan:
+                raise ValueError(f"{cfg_path}: scan has unknown option(s): {', '.join(unknown_scan)}")
             raw_gitleaks_rules = scan.get("gitleaks_rules")
             if raw_gitleaks_rules is not None and (
                 not isinstance(raw_gitleaks_rules, str) or not raw_gitleaks_rules.strip()
