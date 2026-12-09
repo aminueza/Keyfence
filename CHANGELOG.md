@@ -1,6 +1,16 @@
 # Changelog
 
-## Unreleased
+## 1.1.0 (2026-12-09)
+
+- `audit_log` now resolves a relative path against the directory of the
+  config file, like `scan.gitleaks_rules` does, instead of against the
+  working directory; `~` still expands. A config that writes
+  `audit_log: logs/audit.log` keeps its detections next to `config.yaml`
+  wherever keyfence starts.
+- The config loader now rejects an option it does not know instead of
+  ignoring it: `mod: block` in `config.yaml` stops with an error naming
+  the option, where before the mode stayed `redact` in silence. Unknown
+  keys inside `scan` are rejected the same way.
 
 ## 1.0.0 (2026-12-08)
 
