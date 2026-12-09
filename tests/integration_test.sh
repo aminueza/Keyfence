@@ -4,6 +4,8 @@ cd "$(dirname "$0")/.."
 
 export KEYFENCE_HOME="$(mktemp -d)"
 export KEYFENCE_CONFIG="$KEYFENCE_HOME/config.yaml"
+export MITMPROXY_CONFDIR="$KEYFENCE_HOME/mitmproxy-conf"
+mkdir -p "$MITMPROXY_CONFDIR"
 UPSTREAM_PORT=${UPSTREAM_PORT:-9999}
 WS_PORT=${WS_PORT:-9998}
 PROXY_PORT=${PROXY_PORT:-8899}
@@ -12,7 +14,7 @@ VAULT_SECRET="senha-interna-sem-formato-2026"
 ENV_SECRET="envOnlyTokenValue987654"
 PIDS=()
 
-cleanup() { for p in "${PIDS[@]:-}"; do kill "$p" 2>/dev/null || true; done; }
+cleanup() { for p in "${PIDS[@]:-}"; do kill "$p" 2>/dev/null || true; done; rm -rf -- "$KEYFENCE_HOME"; }
 trap cleanup EXIT
 
 write_config() { printf 'mode: %s\nextra_hosts: ["127.0.0.1", "localhost"]\n' "$1" > "$KEYFENCE_CONFIG"; }
@@ -59,7 +61,7 @@ PIDS+=($!)
 python3 -c "from keyfence.vault import Vault; Vault().add('$VAULT_SECRET')"
 
 start_proxy() {
-  mitmdump -q -s keyfence/addon.py --listen-port "$PROXY_PORT" --set block_global=false &
+  mitmdump -q -s keyfence/addon.py --listen-port "$PROXY_PORT" --set block_global=false --set confdir="$MITMPROXY_CONFDIR" &
   PROXY_PID=$!
   PIDS+=($PROXY_PID)
   for _ in $(seq 1 50); do
@@ -247,7 +249,7 @@ MY_SERVICE_TOKEN="$ENV_SECRET" PROXY_PORT=$PROXY_PORT UPSTREAM_PORT=$UPSTREAM_PO
   python3 -m keyfence exec -p "$PROXY_PORT" -- bash -c \
   'echo "SSL_CERT_FILE=$SSL_CERT_FILE GIT_SSL_CAINFO=$GIT_SSL_CAINFO NODE_EXTRA_CA_CERTS=$NODE_EXTRA_CA_CERTS"; curl -s --noproxy "" -d "{\"content\":\"token=$MY_SERVICE_TOKEN\"}" "http://127.0.0.1:$UPSTREAM_PORT/v1/x"' > "$KEYFENCE_HOME/exec_resp.txt"
 cat "$KEYFENCE_HOME/exec_resp.txt"; echo
-grep -q "^SSL_CERT_FILE=$KEYFENCE_HOME/ca-bundle.pem GIT_SSL_CAINFO=$KEYFENCE_HOME/ca-bundle.pem NODE_EXTRA_CA_CERTS=$HOME/.mitmproxy/mitmproxy-ca-cert.pem$" "$KEYFENCE_HOME/exec_resp.txt" || { echo "FAILED: exec did not hand the child the bundle and the single CA"; exit 1; }
+grep -q "^SSL_CERT_FILE=$KEYFENCE_HOME/ca-bundle.pem GIT_SSL_CAINFO=$KEYFENCE_HOME/ca-bundle.pem NODE_EXTRA_CA_CERTS=$MITMPROXY_CONFDIR/mitmproxy-ca-cert.pem$" "$KEYFENCE_HOME/exec_resp.txt" || { echo "FAILED: exec did not hand the child the bundle and the single CA"; exit 1; }
 grep -q "REDACTED:vault" "$KEYFENCE_HOME/exec_resp.txt" || { echo "FAILED: env secret not redacted via exec"; exit 1; }
 ! grep -q "$ENV_SECRET" "$KEYFENCE_HOME/upstream_received.log" || { echo "FAILED: env secret reached upstream"; exit 1; }
 echo "OK: value only known from the environment was caught"
@@ -450,9 +452,9 @@ for mode in block redact placeholder audit; do
     grep -q "^ok    $step:" "$KEYFENCE_HOME/selftest_$mode.txt" || { echo "FAILED: selftest has no ok line for $step in $mode mode"; exit 1; }
   done
   grep -q "^ok    mode: the proxy reports $mode, as configured" "$KEYFENCE_HOME/selftest_$mode.txt" || { echo "FAILED: selftest did not confirm $mode mode"; exit 1; }
-  grep -q "^ok    CA certificate: $HOME/.mitmproxy/mitmproxy-ca-cert.pem" "$KEYFENCE_HOME/selftest_$mode.txt" || { echo "FAILED: selftest CA path is not the exec one"; exit 1; }
+  grep -q "^ok    CA certificate: $MITMPROXY_CONFDIR/mitmproxy-ca-cert.pem" "$KEYFENCE_HOME/selftest_$mode.txt" || { echo "FAILED: selftest CA path is not the exec one"; exit 1; }
   grep -q "^ok    CA bundle: $KEYFENCE_HOME/ca-bundle.pem, " "$KEYFENCE_HOME/selftest_$mode.txt" || { echo "FAILED: selftest did not name the CA bundle it wrote"; exit 1; }
-  grep -q "plus $HOME/.mitmproxy/mitmproxy-ca-cert.pem$" "$KEYFENCE_HOME/selftest_$mode.txt" || { echo "FAILED: selftest bundle line does not name the mitmproxy CA"; exit 1; }
+  grep -q "plus $MITMPROXY_CONFDIR/mitmproxy-ca-cert.pem$" "$KEYFENCE_HOME/selftest_$mode.txt" || { echo "FAILED: selftest bundle line does not name the mitmproxy CA"; exit 1; }
   grep -q "BEGIN CERTIFICATE" "$KEYFENCE_HOME/ca-bundle.pem" || { echo "FAILED: the CA bundle has no certificate in it"; exit 1; }
   grep -q "in $mode mode" "$KEYFENCE_HOME/selftest_$mode.txt" || { echo "FAILED: selftest summary missing in $mode mode"; exit 1; }
   echo "OK: selftest passed in $mode mode"
