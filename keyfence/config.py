@@ -164,7 +164,10 @@ class Config:
             if raw_audit_log is not None:
                 if not isinstance(raw_audit_log, str) or not raw_audit_log.strip():
                     raise ValueError(f"audit_log must be a non-empty string path, got {raw_audit_log!r}")
-                cfg.audit_log = Path(raw_audit_log).expanduser()
+                audit_log_path = Path(raw_audit_log).expanduser()
+                if not audit_log_path.is_absolute():
+                    audit_log_path = cfg_path.parent / audit_log_path
+                cfg.audit_log = audit_log_path
             cfg.ignore_keys = _string_list(data, "ignore_keys")
             cfg.ignore_values = _string_list(data, "ignore_values")
         if cfg.mode not in MODES:

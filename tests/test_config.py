@@ -356,6 +356,14 @@ def test_null_audit_log_keeps_the_default(write_config, home):
     assert Config.load().audit_log == Config().audit_log
 
 
+def test_relative_audit_log_resolves_next_to_the_config_file(write_config, home, tmp_path, monkeypatch):
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+    write_config("audit_log: logs/audit.log\n")
+    assert Config.load().audit_log == home / "logs" / "audit.log"
+
+
 def configuration_row(key: str) -> str:
     text = (Path(__file__).resolve().parent.parent / "docs" / "configuration.md").read_text()
     rows = [line for line in text.splitlines() if line.startswith(f"| `{key}` |")]
