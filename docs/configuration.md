@@ -6,7 +6,7 @@ optional.
 | key | default | description |
 |---|---|---|
 | `mode` | `redact` | `audit` (log only, change nothing), `redact`, `placeholder` or `block` |
-| `hosts` | 20 AI provider hosts | hosts to monitor; wildcards allowed; under `keyfence exec` a change takes effect on the next session, not during a running one; `keyfence run` intercepts every host, so it picks a new entry up without a restart |
+| `hosts` | 20 AI provider hosts | hosts to monitor; wildcards allowed; an empty list keeps the default hosts; under `keyfence exec` a change takes effect on the next session, not during a running one; `keyfence run` intercepts every host, so it picks a new entry up without a restart |
 | `extra_hosts` | `[]` | hosts to add to the default list; same rule as `hosts` |
 | `intercept_all_hosts` | `false` | scan every host, not only AI providers; under `keyfence exec` a change takes effect on the next session, not during a running one |
 | `proxy_tcp_timeout` | `3600` | seconds of inactivity before mitmproxy closes a TCP connection; raise it for long LLM requests that send nothing for a while; mitmdump takes it at start, so a change needs a proxy restart |
