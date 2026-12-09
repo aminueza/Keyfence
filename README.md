@@ -63,7 +63,7 @@ Set `mode` in `~/.keyfence/config.yaml`.
 Your own secrets, whatever their format, once registered with
 `keyfence import` (from `.env` files, `~/.aws/credentials`, `~/.netrc`,
 `~/.npmrc`, `~/.docker/config.json`, or `--from op|vault|doppler|aws`);
-240 known formats through built-in rules and the bundled gitleaks ruleset;
+about 240 known formats through built-in rules and the bundled gitleaks ruleset;
 and high-entropy strings that look like secrets. Only salted hashes are
 stored. Details and numbers in the [benchmark](https://github.com/aminueza/keyfence/blob/main/docs/benchmark.md).
 
@@ -72,7 +72,8 @@ stored. Details and numbers in the [benchmark](https://github.com/aminueza/keyfe
 Claude Code (through `exec`, `--local` and the hook), pi (through `exec`
 and the extension), the Anthropic and OpenAI HTTP APIs, curl, Python and
 Node clients. GitHub Copilot, Vertex AI and Azure AI hosts are on the
-default list but have not been tested end to end. Cursor and Windsurf
+[default list](https://github.com/aminueza/keyfence/blob/main/docs/configuration.md)
+but have not been tested end to end. Cursor and Windsurf
 route through their own backends and are not on the list; add their hosts
 with `extra_hosts` if you want to try, and an issue with the result helps
 either way.

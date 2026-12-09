@@ -6,6 +6,8 @@ cd keyfence
 pip install -e '.[dev]'
 ```
 
+keyfence needs Python 3.12 or newer (`requires-python` in `pyproject.toml`).
+
 ## Tests
 
 ```bash
@@ -20,8 +22,9 @@ real `mitmdump` with the keyfence addon, then checks redact, placeholder,
 streaming, block, WebSocket frames, `keyfence exec` and
 `keyfence selftest` in every mode end to end.
 
-Fake keys used in tests are assembled at runtime in `tests/fakes.py` so
-that secret scanners, including GitHub push protection, do not flag them.
+The fake keys that secret scanners, including GitHub push protection, flag
+are assembled at runtime in `tests/fakes.py`. The other fake keys are
+literals in the tests that use them, `tests/integration_test.sh` included.
 
 ### Checking a leak from inside `keyfence exec`
 
