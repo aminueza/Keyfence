@@ -3355,6 +3355,7 @@ def test_list_reports_nothing_installed_for_a_foreign_hook_only(tmp_path, monkey
     path = foreign_settings(tmp_path)
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
     monkeypatch.setattr(hooks, "settings_path", lambda project=False, cwd=None: path)
+    monkeypatch.setattr(hooks.Path, "home", classmethod(lambda cls: tmp_path / "home"))
     from keyfence import cli
     assert cli.main(["install-hooks", "--list"]) == 0
     body = capsys.readouterr().out.split("claude-code")[1].split("prompt hook")
