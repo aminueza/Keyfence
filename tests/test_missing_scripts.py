@@ -60,7 +60,9 @@ def test_missing_keyfence_does_not_block_listing_or_removal(home, missing_script
     module.install(path, os.path.join("old", "keyfence"))
     before = path.read_bytes()
     assert cli.main(["install-hooks", "--list"]) == 0
-    assert "installed" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "project  installed" in out
+    assert str(path) in out
     assert path.read_bytes() == before
     assert cli.main(["install-hooks", agent, "--project", "--remove"]) == 0
     assert not (doctor.hook_installed(path) if agent == "claude-code" else pi.is_ours(path))
