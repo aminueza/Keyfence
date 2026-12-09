@@ -22,7 +22,7 @@ optional.
 | `scan.allowlist` | `[]` | exact values never treated as secrets |
 | `ignore_keys` | `[]` | variable names or JSON keys whose values are never registered or reported; case-insensitive, `*` and `?` allowed |
 | `ignore_values` | `[]` | values never registered or reported; compared by salted hash, see below |
-| `audit_log` | `~/.keyfence/audit.log` | where detections are logged |
+| `audit_log` | `~/.keyfence/audit.log` | where detections are logged; `~` is expanded, and a relative path is read from the folder of `config.yaml` |
 
 Default hosts: `api.openai.com`, `api.anthropic.com`,
 `generativelanguage.googleapis.com`, `api.mistral.ai`, `api.groq.com`,
