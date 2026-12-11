@@ -1,5 +1,7 @@
 # Changelog
 
+## Unreleased
+
 ## 1.1.0 (2026-12-09)
 
 - `audit_log` now resolves a relative path against the directory of the
