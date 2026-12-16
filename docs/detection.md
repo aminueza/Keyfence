@@ -75,7 +75,11 @@ should never reach a model and watch the audit log.
 
 Built-in rules cover OpenAI, Anthropic, AWS, GitHub, GitLab, Slack, Google,
 Stripe, Twilio, SendGrid, npm, PyPI, Hugging Face, JWTs, PEM private keys,
-`password=` style assignments and secrets in URL query strings.
+`password=` style assignments and secrets in URL query strings. A query
+parameter only has to hold a keyword, so `author` counts because it holds
+`auth`. A value made only of lowercase words joined by hyphens or
+underscores, such as a user or project name, is left alone whatever the
+parameter is called; a value with a digit or a capital letter is checked.
 
 On top of that, the bundled [gitleaks](https://github.com/gitleaks/gitleaks)
 ruleset adds about 220 formats. Rules run only when one of their keywords
@@ -123,6 +127,11 @@ Excluded from the entropy check:
 
 - words, file paths, URLs, `data:` URIs and anything with non-ASCII
   characters
+- file names: a token made of words joined by `-`, `_` or `.` that ends in a
+  file extension, such as `Muse-Glimmer-30B-KQuant-Dynamic-Q4_K_XL.gguf` and
+  `weights/model-00001-of-00002.safetensors`. The extension alone is not
+  enough: a token that is one run of characters before the extension is
+  still checked
 - hex strings of 32, 40 or 64 characters (hashes and checksums)
 - in a `NAME=value` token, the name: the value is checked on its own. The
   token is skipped when the name is not an identifier (a URL, a
