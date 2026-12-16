@@ -2621,6 +2621,60 @@ def test_a_tool_word_is_refused_bare_and_allowed_inside_quotes(command, refused)
     assert bool(reason) is refused
 
 
+@pytest.mark.parametrize("command", [
+    'echo test | grep -E "a|env"',
+    'echo test | grep -E "env|a"',
+    'grep -iE "glob|name|entropy|env|variable|placeholder" notes.md',
+    "echo 'a|env'",
+    'echo "a; env"',
+    'echo "x|printenv"',
+    'cat "a|env" b',
+    "git log --grep='env|a'",
+    'grep -E "a|env" "$(pwd)"',
+    'echo "`date`"; grep -E "a|env" f',
+    'printf "%s\\n" x | grep -E "a|env"',
+    "X=1 " * 300 + 'grep -E "a|env"',
+])
+def test_a_separator_inside_a_quoted_word_is_not_a_command_start(command):
+    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}}) is None
+    assert hooks.decide({"tool_name": "PowerShell", "tool_input": {"command": command}}) is None
+
+
+@pytest.mark.parametrize("command", [
+    "cat x | env",
+    'cat x | "env"',
+    "a | b | printenv",
+    'echo "$(a | env)"',
+    'echo "$(true|env)"',
+    'echo "`env`"',
+    'echo "`true | env`"',
+    "echo \\' | env",
+    'echo \\" | env',
+    'echo "a\\\\" | env',
+    "echo \"$(echo 'a\"b')\" | env",
+    "cat <<EOF\n'$(env)'\nEOF",
+    "cat <<EOF\n'`env`'\nEOF",
+    "echo $'\\'' | env; echo $'\\''",
+    'echo "$(case x in a) echo "x" | env;; esac)"',
+    "X=1 " * 300 + "; env",
+    "X=1 " * 300 + 'echo "$(true | env)"',
+    "X=1 " * 300 + "cat <<EOF\n'$(env)'\nEOF",
+])
+def test_a_separator_a_shell_still_reads_starts_a_dump(command):
+    reason = hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+    assert reason and "prints environment variables" in reason
+
+
+@pytest.mark.parametrize("command", [
+    'echo "\\$(env)"',
+    'echo "a\\" | env; echo "b\\"',
+    "echo a <# ' #>; env; <# ' #>",
+])
+def test_a_separator_powershell_reads_outside_quotes_starts_a_dump(command):
+    reason = hooks.decide({"tool_name": "PowerShell", "tool_input": {"command": command}})
+    assert reason and "prints environment variables" in reason
+
+
 def test_every_chain_rule_is_a_command_start_and_its_head():
     aware = [value for value in vars(hooks).values() if isinstance(value, hooks._RedirectAware)]
     assert {id(rule) for rule in _CHAIN_RULES} | {id(hooks._READING)} == {id(rule) for rule in aware + _CHAIN_RULES}
