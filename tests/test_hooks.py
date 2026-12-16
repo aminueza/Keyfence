@@ -2922,6 +2922,21 @@ def test_env_or_printenv_with_nothing_but_options_is_refused_and_one_with_a_comm
     assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": allowed}}) is None
 
 
+@pytest.mark.parametrize("refused, allowed", [
+    ("env # x", "env#x"),
+    ("printenv # x", "printenv#x"),
+    ("set # x", "set#x"),
+    ("export -p # x", "export X=1 # ok"),
+    ("echo hi; env # x", "echo hi; env -0 make"),
+    ("true && env # x", "true && env FOO=1 make"),
+    ("echo ' | env #'", "echo ' | env x'"),
+])
+def test_a_dump_command_followed_by_a_comment_is_refused_and_a_glued_hash_is_not(refused, allowed):
+    reason = hooks.decide({"tool_name": "Bash", "tool_input": {"command": refused}})
+    assert reason and "prints environment variables" in reason
+    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": allowed}}) is None
+
+
 def test_env_with_more_words_than_the_hook_reads_is_refused_without_reading_on():
     over = hooks._DUMP_WORD_LIMIT + 1
     for command in ["env" + " -0" * over, "env" + " A=1" * over + " make", "printenv" + " -0" * over + " HOME"]:
