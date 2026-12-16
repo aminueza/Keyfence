@@ -1274,10 +1274,14 @@ _ANSI_C_LETTERS = {
 }
 _HEX_DIGITS = "0123456789abcdefABCDEF"
 _ALL_QUOTED = re.compile(r"(?:\$'(?:\\.|[^'\\])*'|'[^']*'|\"(?:\\.|[^\"\\])*\")+", re.S)
+_SINGLE_QUOTED_WORD = re.compile(r"'[^']*'")
 _WORD_PARTS = re.compile(r"[=,:]+")
 _ASSIGNMENT = re.compile(r"[A-Za-z_]\w*=")
 _SEARCH_DEPTH = 3
 _SCRIPT_HEADS = frozenset(("sh", "bash", "zsh", "dash", "ksh"))
+_STDIN_SHELLS = _SCRIPT_HEADS | frozenset(("ash", "mksh", "csh", "tcsh", "fish", "pwsh", "eval", "source", ".",
+                                           "ssh", "su", "sudo", "doas", "parallel", "script"))
+_NAME_READERS = frozenset(("cat", "head", "tail", "less", "more"))
 _WRAPPER_WORDS = frozenset(("sudo", "doas", "env", "command", "builtin", "eval", "exec",
                             "time", "nice", "nohup", "xargs", "timeout", "stdbuf", "aws-vault"))
 _SED_E_ADDRESS = "0123456789$!,~+-"
@@ -1547,11 +1551,11 @@ def _check_word(text: str, bare_names: bool, found: list[str], budget: _Budget) 
             found.append(word)
 
 
-def _scan_heredoc_bodies(masked: str, position: int, heredocs: list[tuple[str, bool]], bare_names: bool,
-                         found: list[str], budget: _Budget, held: _Held) -> int:
+def _scan_heredoc_bodies(masked: str, position: int, heredocs: list[tuple[str, bool, bool]], bare_names: bool,
+                         found: list[str], budget: _Budget, held: _Held, quoted_bodies: list[str]) -> int:
     pending = heredocs[:]
     heredocs.clear()
-    for delimiter, tabs in pending:
+    for delimiter, tabs, quoted in pending:
         start = position
         while position < len(masked):
             end = masked.find("\n", position)
@@ -1560,13 +1564,19 @@ def _scan_heredoc_bodies(masked: str, position: int, heredocs: list[tuple[str, b
             position = end + 1
             if (line.lstrip("\t") if tabs else line) == delimiter:
                 break
-        body = masked[start:position]
-        _scan_for_globs(body, bare_names, found, budget, _SEARCH_DEPTH, held)
-        if any(quote in body for quote in "'\"\\"):
-            for quote in "'\"\\":
-                body = body.replace(quote, " ")
-            _scan_for_globs(body, bare_names, found, budget, _SEARCH_DEPTH, held)
+        if quoted:
+            quoted_bodies.append(masked[start:position])
+        else:
+            _scan_heredoc_body(masked[start:position], bare_names, found, budget, held)
     return min(position, len(masked))
+
+
+def _scan_heredoc_body(body: str, bare_names: bool, found: list[str], budget: _Budget, held: _Held) -> None:
+    _scan_for_globs(body, bare_names, found, budget, _SEARCH_DEPTH, held)
+    if any(quote in body for quote in "'\"\\"):
+        for quote in "'\"\\":
+            body = body.replace(quote, " ")
+        _scan_for_globs(body, bare_names, found, budget, _SEARCH_DEPTH, held)
 
 
 def globs_naming_sensitive(command: str, bare_names: bool = False) -> list[str]:
@@ -1636,10 +1646,13 @@ def _scan_for_globs(masked: str, bare_names: bool, found: list[str], budget: _Bu
     redirect = ""
     search: _SearchArgs | None = None
     text_args: _TextArgs | None = None
-    heredocs: list[tuple[str, bool]] = []
+    heredocs: list[tuple[str, bool, bool]] = []
     script: list[str] | None = None
     shell_state = ""
     sed_script = False
+    head = ""
+    shell_may_read = False
+    quoted_bodies: list[str] = []
     position = 0
     while position < len(masked):
         token = _SHELL_TOKEN.match(masked, position)
@@ -1650,9 +1663,10 @@ def _scan_for_globs(masked: str, bare_names: bool, found: list[str], budget: _Bu
                 held.unsafe = True
             _rescan_script(script, bare_names, found, budget, depth, held)
             at_start, wrapped_by_path, git_next, redirect, search, text_args = True, False, False, "", None, None
-            script, shell_state, sed_script = None, "", False
+            script, shell_state, sed_script, head = None, "", False, ""
             if token.group() == "\n" and heredocs:
-                position = _scan_heredoc_bodies(masked, position, heredocs, bare_names, found, budget, held)
+                position = _scan_heredoc_bodies(masked, position, heredocs, bare_names, found, budget, held,
+                                                quoted_bodies)
             continue
         if kind == "redirect":
             redirect = token.group().lstrip("0123456789")
@@ -1661,6 +1675,8 @@ def _scan_for_globs(masked: str, bare_names: bool, found: list[str], budget: _Bu
             continue
         raw = token.group()
         text = _unquote(raw)
+        quoted_literal = head in _NAME_READERS and not at_start and bool(_SINGLE_QUOTED_WORD.fullmatch(raw))
+        shell_may_read = shell_may_read or "$" in text or text.lower().rpartition("/")[2] in _STDIN_SHELLS
         if "$" in raw and "$" in _QUOTE_PIECE.sub(_single_quoted_out, raw):
             held.unsafe = True
         if depth < _SEARCH_DEPTH and '"' in raw and ("$(" in raw or "`" in raw):
@@ -1670,7 +1686,8 @@ def _scan_for_globs(masked: str, bare_names: bool, found: list[str], budget: _Bu
         if redirect:
             if redirect == "<<" and depth < _SEARCH_DEPTH:
                 delimiter = text
-                heredocs.append((delimiter.lstrip("-"), delimiter.startswith("-")))
+                heredocs.append((delimiter.lstrip("-"), delimiter.startswith("-"),
+                                 any(char in raw for char in "'\"\\")))
             redirect = ""
         elif bare_names:
             pass
@@ -1719,6 +1736,8 @@ def _scan_for_globs(masked: str, bare_names: bool, found: list[str], budget: _Bu
                 search = _SearchArgs(low)
                 continue
             name = low.rpartition("/")[2]
+            if not text.startswith("-"):
+                head = name
             if low in _TEXT_COMMANDS:
                 at_start = False
                 text_args = _TextArgs(low, held)
@@ -1739,7 +1758,7 @@ def _scan_for_globs(masked: str, bare_names: bool, found: list[str], budget: _Bu
                 for line in _sed_e_texts(part):
                     _scan_for_globs(line, bare_names, found, budget, depth + 1, held)
                 held.unsafe = unsafe
-            if not word_is_candidate(part, bare_names):
+            if not word_is_candidate(part, bare_names) or quoted_literal:
                 continue
             word = part
             for opener, closer, mark_open, mark_close in (("[:", ":]", "\x01", "\x02"),
@@ -1748,6 +1767,9 @@ def _scan_for_globs(masked: str, bare_names: bool, found: list[str], budget: _Bu
             if _glob_names_sensitive(word, budget):
                 found.append(word)
     _rescan_script(script, bare_names, found, budget, depth, held)
+    if shell_may_read:
+        for body in quoted_bodies:
+            _scan_heredoc_body(body, bare_names, found, budget, held)
 
 
 def _check_glob_word(text: str, bare_names: bool, found: list[str], budget: _Budget, depth: int,
