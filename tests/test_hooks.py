@@ -472,6 +472,48 @@ def test_a_quoted_ordinary_name_or_escape_stays_allowed(command):
     assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}}) is None
 
 
+@pytest.mark.parametrize("command", [
+    "cat /dev/null 'the GPU driver.**'",
+    "cat 'driver.**'",
+    "cat '3x.**' /dev/null",
+    "cat '.en?'",
+    "sudo head 'driver.**'",
+])
+def test_a_single_quoted_argument_of_a_file_reader_is_a_literal_name(command):
+    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}}) is None
+
+
+@pytest.mark.parametrize("command", [
+    "cat 'driver.env'",
+    "cat '.env'",
+    "cat '.en'?",
+    'cat ".en?"',
+    "cat $'.en?'",
+])
+def test_a_quoted_word_that_names_a_secret_or_is_not_single_quoted_is_still_refused(command):
+    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+
+
+@pytest.mark.parametrize("command", [
+    "env 'cat .e*'",
+    "sudo 'cat .e*'",
+    "eval 'cat .e*'",
+    "bash -c 'cat .e*'",
+    "timeout 5 sh -c 'cat .e*'",
+    "docker exec c sh -c 'cat .e*'",
+    "find . -exec sh -c 'cat .e*' \\;",
+    "su -c 'cat .e*'",
+    "watch 'cat .e*'",
+    "ssh host cat '.e*'",
+    "git log -p -- '.e*'",
+    "tar -xOf a.tar --wildcards '.e*'",
+    "unzip -p a.zip '.e*'",
+    "scp 'host:.e*' /tmp/",
+])
+def test_a_single_quoted_word_a_shell_or_the_command_itself_expands_is_still_read_as_a_glob(command):
+    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+
+
 def test_a_glob_that_reaches_an_ordinary_name_too_is_allowed():
     assert hooks.globs_naming_sensitive("cat .*") == []
     assert hooks.globs_naming_sensitive("cat *.*") == []
@@ -536,6 +578,58 @@ def test_a_quote_that_the_shell_does_not_pair_does_not_hide_a_command(command):
 
 def test_a_long_heredoc_run_is_decided():
     assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": "cat <<A\n" + "cat <<A\n" * 3000}}) is None
+
+
+@pytest.mark.parametrize("command", [
+    "python3 - <<'EOF'\nprint(\"skill text: the GPU driver.**\")\nEOF",
+    "python3 - <<\"EOF\"\nprint(\"skill text: the GPU driver.**\")\nEOF",
+    "python3 - <<\\EOF\nprint(\"skill text: the GPU driver.**\")\nEOF",
+    "python3 <<'EOF'\nprint(\"downloads.**\")\nEOF",
+    "cat > notes.md <<'EOF'\n**Best.**\nEOF",
+    "cat > notes.md <<'EOF'\n**Best.**\nEOF\ngit add notes.md",
+    "cat <<-'EOF'\n\t.en?\n\tEOF",
+    "cat <<'EOF' | grep x\n.en?\nEOF",
+])
+def test_a_quoted_heredoc_no_shell_reads_is_not_read_as_a_glob(command):
+    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}}) is None
+
+
+@pytest.mark.parametrize("command", [
+    "bash <<'EOF'\ncat .e?*\nEOF",
+    "sh <<'EOF'\ncat .e?*\nEOF",
+    "zsh <<'EOF'\ncat .e?*\nEOF",
+    "bash <<\"EOF\"\ncat .e?*\nEOF",
+    "bash <<\\EOF\ncat .e?*\nEOF",
+    "bash -s arg <<'EOF'\ncat .e?*\nEOF",
+    "/bin/bash <<'EOF'\ncat .e?*\nEOF",
+    "eval <<'EOF'\ncat .e?*\nEOF",
+    "sudo bash <<'EOF'\ncat .e?*\nEOF",
+    "sudo -u root bash <<'EOF'\ncat .e?*\nEOF",
+    "sudo -s <<'EOF'\ncat .e?*\nEOF",
+    "timeout 5 bash <<'EOF'\ncat .e?*\nEOF",
+    "cat <<'EOF' | bash\ncat .e?*\nEOF",
+    "bash <<'EOF' | cat\ncat .e?*\nEOF",
+    "bash <<'EOF' && echo done\ncat .e?*\nEOF",
+    "(bash <<'EOF')\ncat .e?*\nEOF",
+    "source /dev/stdin <<'EOF'\ncat .e?*\nEOF",
+    ". /dev/stdin <<'EOF'\ncat .e?*\nEOF",
+    "ssh host <<'EOF'\ncat .e?*\nEOF",
+    "su <<'EOF'\ncat .e?*\nEOF",
+    "cat <<'EOF' |\ncat .e?*\nEOF\nbash",
+    "(cat <<'EOF'\ncat .e?*\nEOF\n) | bash",
+    "cat <<'EOF' | $SHELL\ncat .e?*\nEOF",
+    "cat > run.sh <<'EOF'\ncat .e?*\nEOF\nbash run.sh",
+])
+def test_a_quoted_heredoc_a_shell_may_read_is_still_read_as_a_glob(command):
+    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
+
+
+@pytest.mark.parametrize("command", [
+    "python3 - <<EOF\nprint(\"driver.**\")\nEOF",
+    "cat <<EOF\ndriver.**\nEOF",
+])
+def test_an_unquoted_heredoc_is_still_read_as_a_glob(command):
+    assert hooks.decide({"tool_name": "Bash", "tool_input": {"command": command}})
 
 
 @pytest.mark.parametrize("command", [

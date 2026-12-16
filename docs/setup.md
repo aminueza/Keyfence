@@ -305,7 +305,18 @@ and `=` commands (the `e` command and flag run a shell) and `sed` gets no
 `-f`; and each `awk` program has no `system`, `|` or `@`, and `awk` gets no
 `-f`, `-e`, `-E`, `-i`, `-l`, `-W` or `-D`, nor their long forms. Otherwise the
 text is read as a glob like any other word, and the strings inside an `awk`
-word with `system`, `|` or `@` are read as commands. A command with so many
+word with `system`, `|` or `@` are read as commands. A single-quoted
+argument of `cat`, `head`, `tail`, `less` and `more` is a literal name, so
+`cat 'driver.**'` is allowed while `cat '.env'` is still refused; a
+single-quoted argument of any other command is still read as a glob,
+because a command such as `git`, `tar`, `ssh` or `watch` expands it itself
+or hands it to a shell. The body of a quoted heredoc (`<<'EOF'`, `<<"EOF"`,
+`<<\EOF`) reaches its reader as it is, so it is read as a glob only when a
+shell may read it: when a word of the command names a shell, `eval`,
+`source`, `.`, `ssh`, `su`, `sudo`, `doas`, `parallel` or `script`, or
+holds a `$`, as in `cat <<'EOF' | bash`, `timeout 5 bash <<'EOF'` or a
+`cat > run.sh <<'EOF'` followed by `bash run.sh`. An unquoted heredoc body
+is always read. A command with so many
 wildcards that checking them would take too long is refused. Commands that
 print secrets are refused as well:
 `env` and `printenv`, alone or followed only by options, and `env`
