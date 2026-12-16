@@ -243,7 +243,13 @@ class _RedirectAware:
         self._plain_regex = None
         self._compiled = {}
         self._last = (None, None)
+        self._hidden_for = (None, None)
         self._head = None
+
+    def _hidden(self, text) -> bytearray:
+        if self._hidden_for[0] is not text:
+            self._hidden_for = (text, _quote_hidden(text))
+        return self._hidden_for[1]
 
     @property
     def _plain(self) -> re.Pattern:
@@ -276,13 +282,22 @@ class _RedirectAware:
         return self._head
 
     def search(self, text, *bounds):
-        return self._for(text).search(text, *bounds)
+        regex = self._for(text)
+        hidden = self._hidden(text)
+        match = regex.search(text, *bounds)
+        while match is not None and hidden[match.start()]:
+            match = regex.search(text, match.start() + 1, *bounds[1:])
+        return match
 
     def match(self, text, *bounds):
-        return self._for(text).match(text, *bounds)
+        match = self._for(text).match(text, *bounds)
+        return None if match is not None and self._hidden(text)[match.start()] else match
 
     def finditer(self, text):
-        return self._for(text).finditer(text)
+        position = 0
+        while match := self.search(text, position):
+            yield match
+            position = match.end()
 
 
 _CHAIN_SCAN_LENGTH = 1000
@@ -484,6 +499,25 @@ class _ChainGraph:
         return sorted(start for start, nodes in self.entries[expansion].items() if not reached.isdisjoint(nodes))
 
 
+_QUOTING_READ_APART = re.compile(r"(?<!<)<<(?!<)|\$'|`|<#|\\['\"]")
+_QUOTE_CHAR = re.compile(r"['\"]")
+_QUOTED_SPAN = re.compile(r"'[^'\n]*'|\"[^\"\n]*\"")
+
+
+def _quote_hidden(text: str) -> bytearray:
+    hidden = bytearray(len(text))
+    if _QUOTING_READ_APART.search(text):
+        return hidden
+    position = 0
+    while (quote := _QUOTE_CHAR.search(text, position)) is not None:
+        span = _QUOTED_SPAN.match(text, quote.start())
+        if span is None or span.group().startswith('"') and "$(" in span.group():
+            return bytearray(len(text))
+        hidden[span.start() + 1:span.end() - 1] = b"\x01" * (len(span.group()) - 2)
+        position = span.end()
+    return hidden
+
+
 class _Chains:
     def __init__(self, text: str, scan: bool | None = None):
         self.text = text
@@ -502,11 +536,14 @@ class _Chains:
         return starts
 
     def search(self, rule: _RedirectAware, position: int = 0):
-        regex = rule._for(self.text)
         if not self.scan:
-            return regex.search(self.text, position)
+            return rule.search(self.text, position)
+        hidden = rule._hidden(self.text)
+        regex = rule._for(self.text)
         starts = self._starts_for(rule)
         for index in range(bisect.bisect_left(starts, position), len(starts)):
+            if hidden[starts[index]]:
+                continue
             match = regex.match(self.text, starts[index])
             if match:
                 return match

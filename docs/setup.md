@@ -333,7 +333,13 @@ The command is recognised at the start of a line, after `;`, `&&`, `||`,
 `command`, `eval`, `exec`, `xargs`, `nohup`, `time`, `nice`, `bash -c` and the
 like, a `VAR=value` assignment, or an absolute path to the binary, so
 `sudo env`, `nice env`, `LC_ALL=C env` and `/usr/bin/env` are refused like
-`env`. The command name may be quoted, so `"env"` is refused too. The rules
+`env`. The command name may be quoted, so `"env"` is refused too. A
+separator inside a quoted word does not start a command, so `grep -E
+"a|env"` is allowed, while `echo "$(true | env)"` is refused because the
+shell runs what is inside `$( )`. The hook reads the quotes only where Bash
+and PowerShell read them the same way: when the command holds a heredoc, a
+backtick, `$'`, `<#`, a backslash before a quote, or a quote that does not
+close on its own line, every separator counts. The rules
 that look for a flag or a variable after a command word read each command on a
 line once, so a long line of many commands does not slow them down. The hook
 reads up to 32 options and settings after `env` or `printenv`; a longer run is
