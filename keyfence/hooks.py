@@ -521,7 +521,7 @@ class _Chains:
 
 _DECLARE = r"(?:declare|typeset)(?P<opts>(?:\s+-[A-Za-z]+)*)"
 _FUNCTION_OPTION = re.compile(r"[fF]")
-_DUMP_END = r"\s*(?:[\"']\s*)?(?:$|[;&|)>`])"
+_DUMP_END = r"\s*(?:[\"']\s*)?(?:$|[;&|)>`]|(?<=\s)#)"
 _DUMP_NAME_ARG = r"(?:[ \t]+[A-Za-z_]\w*)*"
 _DUMP_COMMANDS = _RedirectAware(lambda start, _expansion: (
     start + r"(?:env|printenv|export(?:\s+-p)?|set|\"(?:env|printenv|set)\"|'(?:env|printenv|set)'|"
