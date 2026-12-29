@@ -1,6 +1,7 @@
 import pytest
 
 import base64
+import hashlib
 import time
 import json
 import re
@@ -207,6 +208,26 @@ def test_url_query_without_a_keyword_or_an_equals_sign_is_not_a_finding():
     assert scan(text, config=NO_ENTROPY) == []
 
 
+@pytest.mark.parametrize("text", [
+    "https://huggingface.co/api/models?author=loom-fun&search=mimo",
+    "https://x.com/?author=loom_fun&sig=loom-fun-x",
+    "https://x.com/?pass=by-author&key=well-known",
+])
+def test_url_query_keeps_a_value_that_is_words_joined_by_hyphens(text):
+    assert scan(text, config=NO_ENTROPY) == []
+
+
+def test_url_query_still_catches_a_secret_next_to_a_plain_value():
+    text = "https://x.com/?author=loom-fun&sig=Zq8xK2mP9vL4nR7tW3yB6cF1dH5j"
+    findings = scan(text, config=NO_ENTROPY)
+    assert [(f.kind, f.value) for f in findings] == [("url-query-secret", "Zq8xK2mP9vL4nR7tW3yB6cF1dH5j")]
+
+
+def test_url_query_value_with_a_digit_is_still_a_finding():
+    text = "https://x.com/?author=loom-fun2"
+    assert [f.kind for f in scan(text, config=NO_ENTROPY)] == ["url-query-secret"]
+
+
 def test_clean_text_has_no_findings():
     text = (
         "Hi! Can you review this Python function that sorts a list? "
@@ -241,10 +262,30 @@ def test_entropy_catches_random_secret():
     "Pneumonoultramicroscopicsilicovolcanoconiosis is a long word",
     "https://docs.python.org/3/library/hashlib.html",
     "id=3f2504e0-4f89-11d3-9a0c-0305e82c3301",
+    "file: Muse-Glimmer-30B-KQuant-Dynamic-Q4_K_XL.gguf",
+    "file: DeepSeek-V4.1-Flash-1017-IQ2_XXS-Q2_K-imatrix.gguf",
+    "weights/Mistral-Small-3.1-24B-Instruct-2506-Q4_K_M.safetensors",
+    "shards/train-00000-of-00004-3f2504e04f8911d3.bart.safetensors",
 ])
 def test_entropy_avoids_false_positives(text):
     findings = [f for f in scan(text) if f.kind == "entropy"]
     assert findings == [], f"entropy false positive in: {text}"
+
+
+@pytest.mark.parametrize("text", [
+    "Zq8xK2mP9vL4nR7tW3yB6cF1dH5j.txt",
+    "Zq8xK2mP9vL4nR7tW3yB6cF1dH5j",
+    "a/b/Zq8xK2mP9vL4nR7tW3yB6cF1dH5j",
+])
+def test_entropy_still_catches_a_random_value_that_holds_no_separator(text):
+    assert entropy_kinds(text) == ["entropy"]
+
+
+@pytest.mark.parametrize("extension", ["txt", "json"])
+def test_entropy_still_catches_a_random_token_written_as_a_file_name(extension):
+    digest = base64.b64encode(hashlib.sha512(b"keyfence #409").digest()).decode()
+    token = "".join(c for c in digest if c.isalnum())[:48]
+    assert entropy_kinds(f"saved to {token}.{extension}") == ["entropy"]
 
 
 def test_entropy_token_position_is_exact():

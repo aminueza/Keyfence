@@ -113,9 +113,11 @@ _WORDISH = re.compile(r"^[A-Za-z]+$")
 _ASSIGNED_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _HEXISH = re.compile(r"^[0-9a-fA-F]+$")
 _PATHISH = re.compile(r"^[./~]|://|^data:")
+_FILE_NAME = re.compile(r"(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9]+(?:[-_.][A-Za-z0-9]+)+\.[A-Za-z][A-Za-z0-9]{0,11}\Z")
 _BASE64ISH = re.compile(r"^[A-Za-z0-9+/_-]+=*$")
 _DATA_URI = re.compile(r"data:[\w/+.-]+;base64,[A-Za-z0-9+/=_-]+")
 _QUERY_VALUE = re.compile(r"[?&](?=[A-Za-z0-9_.-]*(?:token|key|secret|auth|password|pass|sig))[A-Za-z0-9_.-]*+=([^&\s#\\\"'}\]]{8,})", re.IGNORECASE)
+_SLUG_VALUE = re.compile(r"[a-z]+[-_][a-z]+(?:[-_][a-z]+)*\Z")
 
 SKIP_PREFIXES = (
     "toolu_", "srvtoolu_", "mcptoolu_", "msg_", "msgbatch_", "req_", "compl_",
@@ -316,7 +318,7 @@ def _scan_entropy(text: str, min_length: int = 24, threshold: float = 4.5,
             token = value
         if len(token) < min_length or len(token) > max_length or not token.isascii():
             continue
-        if _WORDISH.match(token) or _PATHISH.search(token):
+        if _WORDISH.match(token) or _PATHISH.search(token) or _FILE_NAME.match(token):
             continue
         if _HEXISH.match(token) and len(token) in (32, 40, 64):
             continue
@@ -359,6 +361,7 @@ def _scan_url_query(text: str) -> list[Finding]:
     return [
         Finding(kind="url-query-secret", value=m.group(1), start=m.start(1), end=m.end(1))
         for m in _QUERY_VALUE.finditer(text)
+        if not _SLUG_VALUE.match(m.group(1))
     ]
 
 
