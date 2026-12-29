@@ -317,7 +317,8 @@ shell may read it: when a word of the command names a shell, `eval`,
 holds a `$`, as in `cat <<'EOF' | bash`, `timeout 5 bash <<'EOF'` or a
 `cat > run.sh <<'EOF'` followed by `bash run.sh`, or when the body itself
 runs a shell, with a backtick, `$(`, `system`, `exec`, `popen`,
-`subprocess`, `child_process`, `shell_exec`, `qx`, `%x` or a pipe open, as
+`subprocess`, `child_process`, `shell_exec`, `qx`, `%x`, a pipe open,
+AppleScript's `do shell script` or PowerShell's `Invoke-Expression`, as
 in `python3 - <<'EOF'` with `os.system('cat .e*')`. An unquoted heredoc body
 is always read. A command with so many
 wildcards that checking them would take too long is refused. Commands that

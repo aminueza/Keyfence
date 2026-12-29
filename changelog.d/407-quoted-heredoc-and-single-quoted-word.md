@@ -6,6 +6,7 @@
   is still read as a glob when the command names a shell, `eval`,
   `source`, `ssh`, `su` or `sudo`, or holds a `$`, and when the body runs a
   shell from inside it, with a backtick, `$(`, `system`, `exec`, `popen`,
-  `subprocess`, `child_process`, `shell_exec`, `qx`, `%x` or a pipe open. A
+  `subprocess`, `child_process`, `shell_exec`, `qx`, `%x`, a pipe open,
+  AppleScript's `do shell script` or PowerShell's `Invoke-Expression`. A
   single-quoted argument of any other command is still read as a glob
   (issue #407).
