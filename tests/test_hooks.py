@@ -2929,7 +2929,7 @@ def test_env_or_printenv_with_nothing_but_options_is_refused_and_one_with_a_comm
     ("export -p # x", "export X=1 # ok"),
     ("echo hi; env # x", "echo hi; env -0 make"),
     ("true && env # x", "true && env FOO=1 make"),
-    ("echo ' | env #'", "echo ' | env x'"),
+    ("echo hi | env # x", "echo hi | env x"),
 ])
 def test_a_dump_command_followed_by_a_comment_is_refused_and_a_glued_hash_is_not(refused, allowed):
     reason = hooks.decide({"tool_name": "Bash", "tool_input": {"command": refused}})
