@@ -1283,7 +1283,8 @@ _STDIN_SHELLS = _SCRIPT_HEADS | frozenset(("ash", "mksh", "csh", "tcsh", "fish",
                                            "ssh", "su", "sudo", "doas", "parallel", "script"))
 _NAME_READERS = frozenset(("cat", "head", "tail", "less", "more"))
 _SHELL_OUT = re.compile(r"`|\$\(|\$\{[\s|]|\b(?:system|exec\w*|spawn\w*|popen\w*|subprocess|child_process|shell_exec"
-                        r"|passthru|proc_open|Open3|qx|getoutput|getstatusoutput|check_output)\b|%x|\|\s*[\"')]"
+                        r"|passthru|proc_open|Open3|qx|getoutput|getstatusoutput|check_output|iex|Invoke-Expression"
+                        r"|Start-Process)\b|do\s+shell\s+script|%x|\|\s*[\"')]"
                         r"|[\"'(]\s*\|", re.I)
 _WRAPPER_WORDS = frozenset(("sudo", "doas", "env", "command", "builtin", "eval", "exec",
                             "time", "nice", "nohup", "xargs", "timeout", "stdbuf", "aws-vault"))

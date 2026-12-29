@@ -617,6 +617,7 @@ def test_a_quoted_heredoc_no_shell_reads_is_not_read_as_a_glob(command):
     "ruby <<'EOF'\nputs %x(cat .e*)\nEOF",
     "node <<'EOF'\nconsole.log(require('child_process').execSync('cat .e*').toString())\nEOF",
     "php <<'EOF'\n<?php echo shell_exec('cat .e*');\nEOF",
+    "osascript <<'EOF'\ndo shell script \"cat .e*\"\nEOF",
     "bash <<'EOF' | cat\ncat .e?*\nEOF",
     "bash <<'EOF' && echo done\ncat .e?*\nEOF",
     "(bash <<'EOF')\ncat .e?*\nEOF",
