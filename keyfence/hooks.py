@@ -1282,6 +1282,9 @@ _SCRIPT_HEADS = frozenset(("sh", "bash", "zsh", "dash", "ksh"))
 _STDIN_SHELLS = _SCRIPT_HEADS | frozenset(("ash", "mksh", "csh", "tcsh", "fish", "pwsh", "eval", "source", ".",
                                            "ssh", "su", "sudo", "doas", "parallel", "script"))
 _NAME_READERS = frozenset(("cat", "head", "tail", "less", "more"))
+_SHELL_OUT = re.compile(r"`|\$\(|\$\{[\s|]|\b(?:system|exec\w*|spawn\w*|popen\w*|subprocess|child_process|shell_exec"
+                        r"|passthru|proc_open|Open3|qx|getoutput|getstatusoutput|check_output)\b|%x|\|\s*[\"')]"
+                        r"|[\"'(]\s*\|", re.I)
 _WRAPPER_WORDS = frozenset(("sudo", "doas", "env", "command", "builtin", "eval", "exec",
                             "time", "nice", "nohup", "xargs", "timeout", "stdbuf", "aws-vault"))
 _SED_E_ADDRESS = "0123456789$!,~+-"
@@ -1573,8 +1576,8 @@ def _scan_heredoc_bodies(masked: str, position: int, heredocs: list[tuple[str, b
 
 def _scan_heredoc_body(body: str, bare_names: bool, found: list[str], budget: _Budget, held: _Held) -> None:
     _scan_for_globs(body, bare_names, found, budget, _SEARCH_DEPTH, held)
-    if any(quote in body for quote in "'\"\\"):
-        for quote in "'\"\\":
+    if any(quote in body for quote in "'\"\\{}"):
+        for quote in "'\"\\{}":
             body = body.replace(quote, " ")
         _scan_for_globs(body, bare_names, found, budget, _SEARCH_DEPTH, held)
 
@@ -1767,8 +1770,8 @@ def _scan_for_globs(masked: str, bare_names: bool, found: list[str], budget: _Bu
             if _glob_names_sensitive(word, budget):
                 found.append(word)
     _rescan_script(script, bare_names, found, budget, depth, held)
-    if shell_may_read:
-        for body in quoted_bodies:
+    for body in quoted_bodies:
+        if shell_may_read or _SHELL_OUT.search(body):
             _scan_heredoc_body(body, bare_names, found, budget, held)
 
 

@@ -3,6 +3,9 @@
   `tail`, `less` or `more`. `python3 - <<'EOF'` with `driver.**` in its
   body, and `cat 'driver.**'`, were refused as a glob that could reach a
   secret file, though the shell passes both as they are. A quoted heredoc
-  in a command that names a shell, `eval`, `source`, `ssh`, `su` or `sudo`,
-  or holds a `$`, is still read as a glob, and so is a single-quoted
-  argument of any other command (issue #407).
+  is still read as a glob when the command names a shell, `eval`,
+  `source`, `ssh`, `su` or `sudo`, or holds a `$`, and when the body runs a
+  shell from inside it, with a backtick, `$(`, `system`, `exec`, `popen`,
+  `subprocess`, `child_process`, `shell_exec`, `qx`, `%x` or a pipe open. A
+  single-quoted argument of any other command is still read as a glob
+  (issue #407).
